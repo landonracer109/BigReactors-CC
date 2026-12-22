@@ -1,17 +1,21 @@
--- brcontrol: controls an actively cooled Big Reactors reactor and its turbines, with a dashboard.
--- ComputerCraft 1.63 + Big Reactors 0.3.4.
+-- brcontrol: runs an Extreme Reactors reactor and its turbines, with a dashboard.
+-- For All the Mods 10 (Minecraft 1.21.1, CC: Tweaked, Extreme Reactors 2). The Minecraft 1.6.4
+-- version is on the master branch.
 --
--- Setup: connect the reactor's Computer Port, every turbine's Computer Port and the monitors to
--- this computer with networking cable and wired modems (right-click each modem so it turns red).
--- Save this as "startup" so it starts again after a server restart.
+-- Setup: connect the reactor's Computer Port, every turbine's Computer Port, the monitors and (if
+-- you have one) the power bank to this computer with networking cable and wired modems (right-click
+-- each modem so it turns red). Save this as "startup" so it starts again after a restart.
 --
--- The reactor's control rods are set so it makes as much steam as the running turbines use.
--- Turbines spin up with their coils off, then run with coils on. If the turbines' power buffers
--- fill up (nothing is using the power), turbines are stood down one at a time, and brought back
--- when the power is needed again. Stood-down turbines are kept at speed with their coils off,
--- so they make full power as soon as they're back.
+-- With turbines, the control rods are set so the reactor makes as much steam as the running
+-- turbines use. Turbines spin up with their coils off, then run at an efficient speed (1,800 or 900
+-- RPM, whichever suits how they are built). When the power isn't needed, turbines stand by at speed
+-- with their coils off, and come back when it is.
+-- Without turbines (a passive reactor), the rods follow how full the power bank is, or the
+-- reactor's own buffer.
+-- The power bank is an Energizer (its Computer Port) or a Mekanism Induction Matrix (its Induction
+-- Port). It is found by itself.
 
-local VERSION = "v8.7"
+local VERSION = "A1"
 -- the GitHub commit this copy came from, written by the update program (nil if installed by hand)
 local COMMIT = nil
 do
@@ -20,28 +24,33 @@ do
 end
 
 local CFG = {
-  turbineFlow   = 2000,  -- mB/t of steam each running turbine takes
-  coilsOffBelow = 1800,  -- RPM: below this the coils are disengaged so the rotor spins up faster
-  coilsOnAbove  = 2400,  -- RPM: at or above this the coils are engaged
-  bufferHigh    = 0.99,  -- a turbine whose power buffer is this full stands down (its power has nowhere to go)
-  bufferLow     = 0.20,  -- it comes back when its buffer drops below this (far apart, so turbines rarely cycle)
-  standDownWait = 6,     -- at most one turbine stands down per this many seconds (one per update)
-  standbyRPM    = 2650,  -- RPM: stood-down turbines are kept spinning up to this, coils off (about
-                         -- the running speed, so one that starts again gives full power at once)
-  holdFlow      = 50,    -- mB/t of steam that keeps a stood-down turbine at speed
-  steamPerRod   = 4000,  -- roughly how many mB/t of steam 1% of control rod changes (measured on the 16x16x14 reactor)
-  steamMargin   = 500,   -- mB/t of steam made above what the turbines use, to keep them full
-  hotTemp       = 1000,  -- C: hotter than this with a full steam tank means heat is piling up: rods in
-  control       = 2,     -- seconds between control rod adjustments (3 reactor reads each)
+  -- when turbines run
+  bankFull      = 0.95,  -- with a power bank: above this, turbines stand down one at a time
+  bankStart     = 0.60,  -- below this they come back one at a time
+  bankLow       = 0.25,  -- below this they all come back at once
+  bankWait      = 60,    -- seconds between those steps
+  bufferHigh    = 0.99,  -- without a bank: a turbine whose own buffer is this full stands down
+  bufferLow     = 0.20,  -- it comes back below this
+  standDownWait = 6,     -- without a bank: at most one stands down per this many seconds
+  -- passive reactor (no turbines)
+  passiveFull   = 0.90,  -- rods all the way in when the bank (or the reactor's buffer) is this full
+  passiveLow    = 0.40,  -- rods all the way out below this
+  -- limits
+  hotTemp       = 1500,  -- C, fuel: above this the rods aren't pulled out any further, and go in if
+                         -- it keeps climbing (hot fuel makes less heat for what it burns)
+  control       = 2,     -- seconds between control rod adjustments
   update        = 6,     -- seconds between turbine reads and dashboard redraws (a multiple of control)
   textScale     = 0,     -- monitor text size 0.5-5; 0 = the biggest that fits
-  monitorOrder  = { "right", "monitor_6", "monitor_4", "monitor_5" },  -- empty {} = by name.
-                         -- The first is the overview, the rest show the turbines.
-  reportURL     = "https://brlink.tailbdc4d5.ts.net",  -- the brlink relay; "" = don't report.
-                         -- Readings are sent there after every update, but only if this computer
-                         -- has a "brlink.key" file. They're filed under the computer's label
-                         -- (label set marsA), or "reactor-<id>" without one.
+  monitorOrder  = {},    -- monitor names, e.g. { "right", "monitor_2" }; the first is the overview,
+                         -- the rest show the turbines. Empty = by name.
 }
+
+-- Facts from the mod's source code
+local PEAKS          = { 1800, 900 }  -- RPM where turbines are most efficient
+local STEAM_PER_BLADE = 25     -- mB/t each blade block can use fully
+local LIFT_PER_MB    = 10      -- rotor energy from 1 mB of steam
+local STEAM_RATIO    = 0.85    -- steam a reactor makes from 1 mB of water (it reports the water)
+local HOLD_FLOW      = 50      -- mB/t that keeps a turbine with its coils off at speed
 
 ---------------------------------------------------------------------------------------------------
 -- helpers
@@ -55,7 +64,7 @@ local function commas(n)
   return (n < 0 and "-" or "") .. out
 end
 
--- n with `places` decimals. (ComputerCraft 1.63's string.format ignores "%.2f" precision.)
+-- n with `places` decimals.
 local function dec(n, places)
   local scale = 10 ^ places
   local v = math.floor(math.abs(n) * scale + 0.5)
@@ -78,11 +87,12 @@ local function pct(f) return string.format("%d%%", math.floor(clamp(f, 0, 9.99) 
 -- Rounded for display, so small wobbles do not make the monitors redraw.
 local function round(n, step) return math.floor(n / step + 0.5) * step end
 
--- Calls a peripheral method; returns nil instead of failing (a machine can be unloaded or broken).
+-- Calls a peripheral method; returns nil instead of failing. (A machine that is broken up or only
+-- partly loaded answers with an empty table instead of an error, so a table counts as no answer.)
 local function try(p, method, ...)
-  if not p then return nil end
+  if not p or not p[method] then return nil end
   local ok, v = pcall(p[method], ...)
-  if ok then return v end
+  if ok and type(v) ~= "table" then return v end
   return nil
 end
 
@@ -94,11 +104,9 @@ local function num(v) return tonumber(v) or 0 end
 local reactor, reactorName
 local turbines = {}   -- { name, p, label, state fields... }
 local monitors = {}   -- { name, p, canvas }
-local tanks = {}      -- { name, p } fluid tanks read through OpenPeripherals
-local storage = {}    -- fluid name -> { amount, capacity, count }
+local bank = nil      -- { name, p, kind, fill, stored, max }
 local rodCount = 0
-local rodCache = {}
-local link = { state = "off", pending = nil, since = 0 }   -- reporting to the brlink relay
+local rodsSent = nil  -- what the rods were last set to (nil = send them again)
 
 local function naturalLess(a, b)
   local pa, na = a:match("^(.-)(%d*)$")
@@ -107,53 +115,34 @@ local function naturalLess(a, b)
   return (tonumber(na) or -1) < (tonumber(nb) or -1)
 end
 
--- Big Reactors 0.3.4's getNumberOfControlRods returns the number of fuel rod blocks, and a rod
--- index past the end throws, so count the control rods by asking for each one in turn.
-local function countRods()
-  local n = 0
-  while n < 1000 and pcall(reactor.getControlRodLevel, n) do n = n + 1 end
-  return n
-end
-
 local function scan()
   local names = peripheral.getNames()
   table.sort(names, naturalLess)
   local oldTurbines = {}
   for _, t in ipairs(turbines) do oldTurbines[t.name] = t end
-  local newReactor, newReactorName
+  local newReactor, newReactorName, newBank
   turbines = {}
-  tanks = {}
   local mons = {}
   for _, name in ipairs(names) do
     local kind = peripheral.getType(name)
     if kind == "BigReactors-Reactor" and not newReactor then
       newReactor, newReactorName = peripheral.wrap(name), name
     elseif kind == "BigReactors-Turbine" then
-      local t = oldTurbines[name] or { name = name, standby = false, spunUp = false, fresh = true }
+      local t = oldTurbines[name] or { name = name, standby = false, fresh = true }
       t.p = peripheral.wrap(name)
-      if not t.ventSet then
-        -- "Vent overflow" (Big Reactors' default): if the water can't go back fast enough, the
-        -- extra is vented instead of the turbine stopping. "Do not vent" can stall turbines.
-        t.ventSet = pcall(t.p.setVentOverflow)
-      end
       turbines[#turbines + 1] = t
       t.label = "T" .. #turbines
+    elseif kind == "BigReactors-Energizer" and not newBank then
+      newBank = { name = name, p = peripheral.wrap(name), kind = "Energizer", stored = "getEnergyStored", max = "getEnergyCapacity", unit = 1 }
+    elseif kind == "inductionPort" and not newBank then
+      -- (Mekanism counts in joules: 2.5 J = 1 FE)
+      newBank = { name = name, p = peripheral.wrap(name), kind = "Induction Matrix", stored = "getEnergy", max = "getMaxEnergy", unit = 0.4 }
     elseif kind == "monitor" then
       mons[#mons + 1] = name
-    elseif kind then
-      -- Tanks (Thermal Expansion portable tanks, drums...) are readable through OpenPeripherals'
-      -- getTankInfo. Any tank on the network is shown in the storage panel.
-      local methods = peripheral.getMethods(name) or {}
-      for _, m in ipairs(methods) do
-        if m == "getTankInfo" then tanks[#tanks + 1] = { name = name, p = peripheral.wrap(name) }; break end
-      end
     end
   end
-  if newReactorName ~= reactorName then
-    reactor, reactorName = newReactor, newReactorName
-    rodCache = {}
-    rodCount = reactor and countRods() or 0
-  end
+  if newReactorName ~= reactorName then rodsSent = nil end
+  reactor, reactorName, bank = newReactor, newReactorName, newBank
   -- monitors: configured order first, then the rest by name
   local ordered, used = {}, {}
   for _, name in ipairs(CFG.monitorOrder) do
@@ -175,120 +164,136 @@ end
 
 local R = { ok = false }   -- reactor readings
 
--- The three readings the rod controller needs; every CFG.control seconds.
+-- What the rod controller needs; every CFG.control seconds.
 local function readReactorFast()
-  if not reactor then R.ok = false; return end
   local made = try(reactor, "getHotFluidProducedLastTick")
-  if made == nil then R.ok = false; return end
+  if made == nil then R.ok = false; rodsSent = nil; return end
   R.ok = true
-  R.steamMade = num(made)
-  R.steam = math.max(0, num(try(reactor, "getHotFluidAmount")))
+  R.caseTemp = num(try(reactor, "getCasingTemperature"))
+  R.fuelTemp = num(try(reactor, "getFuelTemperature"))
+  R.steam = num(try(reactor, "getHotFluidAmount"))
   R.water = num(try(reactor, "getCoolantAmount"))
+  -- The mod leaves "steam made" at its last value when nothing boils: too cold, or no water.
+  R.steamMade = (R.caseTemp > 100.5 and R.water > 0) and num(made) * STEAM_RATIO or 0
 end
 
 -- Everything else, for the dashboard; every CFG.update seconds.
 local function readReactorSlow()
   if not R.ok then return end
-  R.active = try(reactor, "getActive") and true or false
-  R.cooled = try(reactor, "isActivelyCooled") and true or false
-  R.fuelTemp = num(try(reactor, "getFuelTemperature"))
-  R.caseTemp = num(try(reactor, "getCasingTemperature"))
+  R.active = try(reactor, "getActive") == true
+  R.cooled = try(reactor, "isActivelyCooled") == true
   R.fuel = num(try(reactor, "getFuelAmount"))
   R.fuelMax = num(try(reactor, "getFuelAmountMax"))
   R.waste = num(try(reactor, "getWasteAmount"))
-  R.burn = num(try(reactor, "getFuelConsumedLastTick"))
-  R.reactivity = num(try(reactor, "getFuelReactivity"))
+  R.burn = R.active and R.fuel > 0 and num(try(reactor, "getFuelConsumedLastTick")) or 0
   R.waterMax = num(try(reactor, "getCoolantAmountMax"))
   R.steamMax = num(try(reactor, "getHotFluidAmountMax"))
-end
-
--- Adds up every connected tank by fluid. OpenPeripherals returns a list of tanks, each
--- { capacity, amount, name, rawName, ... } (no fluid fields when empty).
-local function readStorage()
-  storage = {}
-  for _, tank in ipairs(tanks) do
-    local info = try(tank.p, "getTankInfo", "unknown")
-    if type(info) == "table" then
-      for _, t in pairs(info) do
-        if type(t) == "table" then
-          local fluid = tostring(t.rawName or t.name or "empty")
-          if (tonumber(t.amount) or 0) <= 0 then fluid = "empty" end
-          local key = fluid:lower()
-          local s = storage[key] or { label = fluid, amount = 0, capacity = 0, count = 0 }
-          s.amount = s.amount + (tonumber(t.amount) or 0)
-          s.capacity = s.capacity + (tonumber(t.capacity) or 0)
-          s.count = s.count + 1
-          storage[key] = s
-        end
-      end
-    end
+  rodCount = num(try(reactor, "getNumberOfControlRods"))
+  if not R.cooled then
+    R.energyMade = num(try(reactor, "getEnergyProducedLastTick"))
+    R.energy = num(try(reactor, "getEnergyStored"))
+    R.energyMax = num(try(reactor, "getEnergyCapacity"))
   end
 end
 
--- Four readings per turbine. Its on/off, coils and flow setting only change when this program
--- changes them, so those are read again just once a minute (in case someone used the GUI).
-local function readTurbine(t, full)
+local function readBank()
+  if not bank then return end
+  local stored, most = try(bank.p, bank.stored), try(bank.p, bank.max)
+  if stored and most and most > 0 then
+    bank.fill, bank.energy, bank.energyMax = clamp(stored / most, 0, 1), stored * bank.unit, most * bank.unit
+  else
+    bank.fill = nil
+  end
+end
+
+-- Five readings per turbine. Its settings and size only change when this program (or the player)
+-- changes them, so those are read again once a minute.
+local function readTurbine(t, full, now)
   local p = t.p
   local rpm = try(p, "getRotorSpeed")
   t.ok = rpm ~= nil
-  if not t.ok then t.settingsKnown = false; return end
+  if not t.ok then t.settingsKnown = false; t.last = nil; return end
   t.rpm = num(rpm)
-  t.rf = num(try(p, "getEnergyProducedLastTick"))
-  t.flow = num(try(p, "getFluidFlowRate"))
-  t.buffer = num(try(p, "getEnergyStored")) / 1000000
+  t.input = num(try(p, "getInputAmount"))
+  t.energy = num(try(p, "getEnergyStored"))
   if full or not t.settingsKnown then
-    t.active = try(p, "getActive") and true or false
-    t.coils = try(p, "getInductorEngaged") and true or false
+    t.active = try(p, "getActive") == true
+    t.coils = try(p, "getInductorEngaged") == true
     t.flowMax = num(try(p, "getFluidFlowRateMax"))
+    local blades, mass = num(try(p, "getNumberOfBlades")), num(try(p, "getRotorMass"))
+    if blades ~= t.blades or mass ~= t.mass then t.drag = nil end   -- rebuilt: learn it again
+    t.blades, t.mass = blades, mass
+    t.energyMax = num(try(p, "getEnergyCapacity"))
+    t.flowLimit = math.min(num(try(p, "getFluidFlowRateMaxMax")), math.max(1, blades) * STEAM_PER_BLADE)
+    if not t.settingsKnown then pcall(p.setVentOverflow) end   -- never stall because water can't leave
     t.settingsKnown = true
   end
+  t.buffer = t.energyMax > 0 and t.energy / t.energyMax or 0
+  -- (these two also keep their last value when the coils are off or there is no steam)
+  t.rf = t.coils and t.rpm > 1 and num(try(p, "getEnergyProducedLastTick")) or 0
+  t.flow = t.active and (t.input > 0 or t.rpm > 1) and math.min(t.flowMax, num(try(p, "getFluidFlowRate"))) or 0
+
+  -- How hard the coils brake the rotor: what the steam put in, less what went into speeding it up.
+  -- From that we know the flow that holds any speed, minutes before the rotor gets there.
+  local last = t.last
+  if last and last.changed == t.changed and t.coils and t.active and t.rpm > 100
+     and t.input >= t.flowMax and last.input >= t.flowMax and t.flowMax <= t.flowLimit then
+    local ticks = (now - last.now) * 20
+    local gained = (t.rpm - last.rpm) * t.blades * t.mass / ticks
+    local drag = (t.flowMax * LIFT_PER_MB - gained) / ((t.rpm + last.rpm) / 2)
+    if drag > 0 then t.drag = t.drag and t.drag * 0.7 + drag * 0.3 or drag end
+  end
+  t.last = { now = now, rpm = t.rpm, input = t.input, changed = t.changed }
 end
 
 -- Changes a turbine setting and remembers it, so it doesn't have to be read back.
 local function setTurbine(t, method, field, value)
-  if pcall(t.p[method], value) then t[field] = value end
+  if t[field] == value then return end
+  if pcall(t.p[method], value) then t[field] = value; t.changed = (t.changed or 0) + 1 end
 end
 
 ---------------------------------------------------------------------------------------------------
--- control
+-- turbines
 
-local rods = nil          -- wanted control rod insertion, 0-100 (fractions are spread over the rods)
-local demand = 0
-local controlNote = ""
+local demand = 0             -- mB/t of steam the turbines are set to take
 local lastStandChange = -1000
+local steamLimit = nil       -- mB/t: the most this reactor makes, once we've seen it fall short
+local shortSince, shortSum, shortCount
+local retryAt = nil          -- when to forget steamLimit again (it came from a lack of water)
 
--- Sets the rods so their average is `level`: some rods one step further in than the others.
-local function applyRods(level)
-  if rodCount == 0 then return end
-  local base = math.floor(level)
-  local extra = math.floor((level - base) * rodCount + 0.5)
-  for i = 0, rodCount - 1 do
-    local want = math.min(100, base + ((i < extra) and 1 or 0))
-    if rodCache[i] ~= want then
-      if pcall(reactor.setControlRodLevel, i, want) then rodCache[i] = want else rodCache[i] = nil end
-    end
+-- The speed and steam flow a turbine should run at: the fastest efficient speed it can hold.
+local function plan(t, cap)
+  if not t.drag then return PEAKS[1], cap end
+  for _, rpm in ipairs(PEAKS) do
+    local flow = t.drag * rpm / LIFT_PER_MB
+    if flow <= cap * 1.08 then return rpm, math.min(cap, math.ceil(flow / 10) * 10) end
   end
+  return cap * LIFT_PER_MB / t.drag, cap       -- too many coils for this steam: as fast as it goes
 end
 
-local function controlTurbines(now)
-  local running, sum, n = 0, 0, 0
-  for _, t in ipairs(turbines) do
-    if t.ok then n = n + 1; sum = sum + t.buffer end
-  end
-  local avgBuffer = n > 0 and sum / n or 0
-
-  -- Each turbine on its own: one whose power buffer is full can't send its power anywhere, so
-  -- its steam would be wasted. It stands down, and comes back when its buffer has drained
-  -- (a Tesseract drains senders one after another, not evenly). At most one turbine stands down
-  -- per CFG.standDownWait seconds, so the reactor eases down instead of dropping all at once.
-  for _, t in ipairs(turbines) do
-    -- A turbine seen for the first time (after a restart or update) whose power buffer is already
-    -- full goes straight to standby, rather than starting as running and being stood down one at
-    -- a time while the reactor ramps up for turbines that aren't needed.
-    if t.ok and t.fresh then
-      t.standby = t.buffer >= CFG.bufferHigh
-      t.fresh = nil
+-- Which turbines should be making power.
+local function chooseStandby(now)
+  local fill = bank and bank.fill
+  if fill then
+    local idle, busy, best, worst = 0, 0, nil, nil
+    for _, t in ipairs(turbines) do
+      if t.ok then
+        if t.fresh then t.standby = fill >= CFG.bankFull; t.fresh = nil end
+        if t.standby then idle = idle + 1; if not best or t.rpm > best.rpm then best = t end
+        else busy = busy + 1; worst = t end
+      end
     end
+    if fill < CFG.bankLow then
+      for _, t in ipairs(turbines) do t.standby = false end
+    elseif now - lastStandChange >= CFG.bankWait then
+      if fill >= CFG.bankFull and worst then worst.standby = true; lastStandChange = now
+      elseif fill < CFG.bankStart and best then best.standby = false; lastStandChange = now end
+    end
+    return
+  end
+  -- No bank: each turbine on its own. One whose buffer is full can't send its power anywhere.
+  for _, t in ipairs(turbines) do
+    if t.ok and t.fresh then t.standby = t.buffer >= CFG.bufferHigh; t.fresh = nil end
     if t.ok and t.standby and t.buffer < CFG.bufferLow then t.standby = false end
   end
   if now - lastStandChange >= CFG.standDownWait then
@@ -300,136 +305,182 @@ local function controlTurbines(now)
     end
     if fullest then fullest.standby = true; lastStandChange = now end
   end
+end
 
-  -- A reactor's steam tank holds 50,000 mB at most, and it can't boil more than that per tick.
-  -- Turbines past what it can feed are kept as spares, so the rest get full steam.
-  local maxRunning = math.huge
-  if R.ok and R.steamMax > 0 then maxRunning = math.floor(R.steamMax / CFG.turbineFlow) end
+local function controlTurbines(now)
+  chooseStandby(now)
+  -- The most steam there is to share: what fits through the reactor's tank each tick, and what the
+  -- reactor turned out to manage with its rods all the way out.
+  local most = R.ok and num(R.steamMax) > 0 and R.steamMax * STEAM_RATIO or math.huge
+  if steamLimit then most = math.min(most, steamLimit) end
+  local left, running = most, 0
 
-  demand = 0
   for _, t in ipairs(turbines) do
-    if t.ok then
-      local spare = not t.standby and running >= maxRunning
-      if t.standby or spare then
-        t.state = spare and "SPARE" or "STANDBY"
-      else
-        if not t.active then setTurbine(t, "setActive", "active", true) end
-        if t.flowMax ~= CFG.turbineFlow then setTurbine(t, "setFluidFlowRateMax", "flowMax", CFG.turbineFlow) end
-        if t.rpm >= CFG.coilsOnAbove then t.spunUp = true
-        elseif t.rpm < CFG.coilsOffBelow then t.spunUp = false end
-        if t.spunUp ~= t.coils then setTurbine(t, "setInductorEngaged", "coils", t.spunUp) end
-        t.state = t.spunUp and "RUNNING" or "SPIN-UP"
-        demand = demand + CFG.turbineFlow
-        running = running + 1
-      end
-    else
+    if not t.ok then
       t.state = "OFFLINE"
+    elseif t.standby then
+      t.state = "STANDBY"
+    else
+      local cap = t.flowLimit
+      if running == 0 then cap = math.min(cap, math.floor(left)) end   -- one always runs
+      local rpm, flow = plan(t, cap)
+      if running > 0 and flow > left then
+        t.state = "SPARE"
+      else
+        t.target = rpm
+        -- coils on at speed; off again only when a lack of steam lets the rotor run down
+        local starved = t.input < t.flowMax
+        if not t.coils then
+          if t.rpm >= rpm * 0.97 then setTurbine(t, "setInductorEngaged", "coils", true) end
+        elseif starved and t.rpm < rpm * 0.6 and running > 0 then
+          setTurbine(t, "setInductorEngaged", "coils", false)
+        elseif t.rpm < 450 and rpm > 600 then
+          setTurbine(t, "setInductorEngaged", "coils", false)
+        end
+        -- full steam until it's at speed, then just what holds it there
+        if t.rpm < rpm * 0.95 then flow = cap
+        elseif t.rpm > rpm * 1.05 then flow = math.floor(flow * 0.7) end
+        if math.abs(flow - t.flowMax) > cap * 0.02 or (flow == cap and t.flowMax ~= cap) then
+          setTurbine(t, "setFluidFlowRateMax", "flowMax", flow)
+        end
+        setTurbine(t, "setActive", "active", true)
+        t.state = t.coils and "RUNNING" or "SPIN-UP"
+        running = running + 1
+        left = left - t.flowMax
+      end
     end
   end
 
   -- Stood-down turbines stay at speed with their coils off, so they make full power the moment
-  -- they're back: full steam below coil speed (if the reactor has steam to spare), a trickle up to
-  -- CFG.standbyRPM, none above. Spares (more turbines than the reactor can feed) are just off.
-  local steamLeft = (R.ok and R.steamMax > 0) and R.steamMax - demand or math.huge
+  -- they're back. Spares (more turbines than the reactor can feed) are off.
   for _, t in ipairs(turbines) do
-    if t.ok and (t.state == "STANDBY" or t.state == "SPARE") then
+    if t.state == "STANDBY" or t.state == "SPARE" then
+      setTurbine(t, "setInductorEngaged", "coils", false)
+      local rpm = t.target or PEAKS[1]
       local flow = 0
       if t.state == "STANDBY" then
-        if t.rpm < CFG.coilsOnAbove and steamLeft >= CFG.turbineFlow then flow = CFG.turbineFlow
-        elseif t.rpm < CFG.standbyRPM then flow = math.min(CFG.holdFlow, math.max(0, steamLeft)) end
+        if t.rpm < rpm * 0.9 and left >= t.flowLimit then flow = t.flowLimit
+        elseif t.rpm < rpm then flow = math.min(HOLD_FLOW, math.max(0, math.floor(left))) end
       end
-      steamLeft = steamLeft - flow
-      if t.coils then setTurbine(t, "setInductorEngaged", "coils", false) end
       if flow > 0 then
-        if t.flowMax ~= flow then setTurbine(t, "setFluidFlowRateMax", "flowMax", flow) end
-        if not t.active then setTurbine(t, "setActive", "active", true) end
-      elseif t.active then
-        setTurbine(t, "setActive", "active", false)
+        setTurbine(t, "setFluidFlowRateMax", "flowMax", flow)
+        left = left - flow
       end
-      t.spunUp = false
-      if t.state == "STANDBY" then demand = demand + math.max(flow, CFG.holdFlow) end
+      setTurbine(t, "setActive", "active", flow > 0)
     end
   end
-  return running, avgBuffer
+
+  demand = 0
+  for _, t in ipairs(turbines) do if t.ok and t.active then demand = demand + t.flowMax end end
 end
 
-local lastSurplus = nil
-local lastWant = nil       -- steam wanted at the last update
-local settleUntil = 0      -- no controller steps until then (after a turbine starts or stops)
+---------------------------------------------------------------------------------------------------
+-- reactor
 
-local function controlReactor()
-  if not R.ok then controlNote = "Reactor not connected"; return end
-  if not R.cooled then controlNote = "Passive reactor: not controlling"; return end
-  if rods == nil then
-    rods = num(try(reactor, "getControlRodLevel", 0))
+local rods = nil             -- wanted control rod insertion, 0-100 (fractions are spread over the rods)
+local rodsFelt = nil         -- the insertion the steam reading reflects (the reactor takes a while)
+local perRod = nil           -- mB/t of steam per 1% the rods are out, learned while it runs
+local controlNote = ""
+
+-- Sets the rods so their average is `level`: some rods one step further in than the others.
+local function applyRods(level)
+  if rodCount == 0 then return end
+  local base = math.floor(level)
+  local extra = math.floor((level - base) * rodCount + 0.5)
+  local key = base .. "/" .. extra
+  if rodsSent == key then return end
+  local levels = {}
+  for i = 0, rodCount - 1 do levels[i] = math.min(100, base + ((i < extra) and 1 or 0)) end
+  if pcall(reactor.setControlRodsLevels, levels) then rodsSent = key end
+end
+
+local function averageRods()
+  local sum = 0
+  for i = 0, rodCount - 1 do sum = sum + num(try(reactor, "getControlRodLevel", i)) end
+  return rodCount > 0 and sum / rodCount or 100
+end
+
+-- Passive reactor: the fuller the bank (or its own buffer), the further in the rods.
+local function controlPassive()
+  local fill = bank and bank.fill or (num(R.energyMax) > 0 and R.energy / R.energyMax) or 0
+  local want = clamp((fill - CFG.passiveLow) / (CFG.passiveFull - CFG.passiveLow), 0, 1) * 100
+  controlNote = "Power " .. pct(fill) .. " full"
+  if R.fuelTemp > CFG.hotTemp then
+    want = math.max(want, rods + clamp((R.fuelTemp - CFG.hotTemp) / 100, 0, 2))
+    controlNote = "Fuel hot: rods in"
   end
-  if demand <= 0 then
-    rods = 100
-    lastSurplus = nil
-    lastWant = 0
-    controlNote = "No turbines: rods in"
+  rods = clamp(rods + clamp(want - rods, -2, 5), 0, 100)
+end
+
+local function controlSteam(now)
+  -- Steer by the reactor's steam tank: it fills when more steam is made than used. Aim for a
+  -- quarter full, so there is something in hand when a turbine starts.
+  local tank = R.steamMax > 0 and R.steam / R.steamMax or 0
+  local want = demand > 0 and demand * clamp(1 + (0.25 - tank) * 0.6, 0.6, 1.15) or 0
+  if tank > 0.9 then want = 0 end
+  -- The loop loses 15% of its water, and can run dry within seconds of the supply stopping. Below a
+  -- third of a tank, make less steam the less water is left. (What just boiled still counts: the
+  -- turbines give most of it back within a tick.)
+  local water = (R.water > 0 and R.waterMax > 0) and math.min(1, (R.water + R.steamMade / STEAM_RATIO) / R.waterMax) or 0
+  want = want * clamp((water - 0.05) / 0.28, 0, 1)
+
+  -- Learn what 1% of rod is worth, from the steam made now and the rods it came from.
+  rodsFelt = rodsFelt + (rods - rodsFelt) * 0.15
+  if R.steamMade > 100 and rodsFelt < 99 and R.steam < R.steamMax * 0.95 then
+    local seen = R.steamMade / (100 - rodsFelt)
+    perRod = perRod and perRod + (seen - perRod) * 0.1 or seen
+  end
+
+  local goal
+  if want <= 0 then goal = 100
+  elseif not perRod then goal = 0
+  else goal = clamp(100 - want / perRod, 0, 100) end
+  local step = clamp(goal - rods, -2, 4)
+
+  controlNote = math.abs(R.steamMade - want) <= want * 0.05 and "Steady" or R.steamMade < want and "Raising steam" or "Lowering steam"
+  if demand <= 0 then controlNote = "No steam needed: rods in" end
+  if water < 0.05 then
+    controlNote = "OUT OF WATER: rods in"
+    step = 100
+  elseif water < 0.33 and demand > 0 then
+    controlNote = "LOW WATER: less steam"
+    if goal > rods then step = goal - rods end
+  elseif R.fuelTemp > CFG.hotTemp then
+    controlNote = "Fuel hot: rods in"
+    step = math.max(step, clamp((R.fuelTemp - CFG.hotTemp) / 100, 0, 4))
+  elseif demand > 0 and rods <= 0.5 and R.steamMade < demand * 0.97 then
+    controlNote = "Reactor at its limit"
+  end
+  rods = clamp(rods + step, 0, 100)
+
+  -- Rods all the way out (or as far as the water allows) for a while, steam tank empty, and still
+  -- short: that's all it can do, so only run the turbines it can feed. Forgotten when it clearly
+  -- can do more (bigger, or refuelled); after a water shortage, tried again every half hour.
+  local thirsty = water < 0.33
+  if demand > 0 and (rods <= 0.5 or thirsty) and tank < 0.05 and R.steamMade > 100 and R.steamMade < demand * 0.97 then
+    if not shortSince then shortSince, shortSum, shortCount = now, 0, 0 end
+    shortSum, shortCount = shortSum + R.steamMade, shortCount + 1
+    if now - shortSince >= 90 then
+      steamLimit, shortSince = shortSum / shortCount, nil
+      retryAt = thirsty and now + 1800 or nil
+    end
   else
-    -- How much more (+) or less (-) steam the reactor makes than the turbines take, in mB/t.
-    local want = math.min(demand, R.steamMax > 0 and R.steamMax or demand)
-    local now = os.clock()
-    -- A turbine started or stood down: move the rods by the expected amount straight away, then
-    -- give the reactor a few seconds to respond before the controller takes over again.
-    -- (Small changes, like a stood-down turbine's trickle, are left to the controller.)
-    if lastWant and math.abs(want - lastWant) >= CFG.turbineFlow / 2 then
-      rods = clamp(rods + (lastWant - want) / CFG.steamPerRod, 0, 100)
-      lastSurplus = nil
-      settleUntil = now + 3 * CFG.control
-    end
-    lastWant = want
-    -- Aim CFG.steamMargin above what the turbines use, so they stay full when the reactor dips.
-    -- The reactor pushes all its steam to the turbines every tick, so steam left in its tank is
-    -- steam they couldn't take. A little of it counts against the margin (it settles with a few
-    -- thousand mB banked in the tank); the reading jumps a lot, so it's weighted lightly.
-    local margin = math.min(CFG.steamMargin, R.steamMax > 0 and math.max(0, R.steamMax - want) or CFG.steamMargin)
-    local surplus = R.steamMade - want - margin + 0.1 * math.min(R.steam, want * 0.5)
-    -- At the tank limit (made plus what's left in the tank fills it) the reactor can only boil what
-    -- the turbines take, so "made" can't show extra heat any more: ease the rods in until it drops
-    -- below the limit. Extra heat that can't boil stays in the reactor and shows as temperature,
-    -- so the hotter it runs, the harder the rods go in (else it sits there for hours, hot and
-    -- burning several times the fuel).
-    -- (The reading of what's left in the tank is taken at a different moment from "made", so a
-    -- reactor stuck at the limit can read a few % under it: the hot check allows for that.)
-    if R.steamMax > 0 and R.steamMade + R.steam >= R.steamMax * 0.99 then
-      surplus = math.max(surplus, 0) + want * 0.02
-    end
-    local hot = math.max(R.fuelTemp or 0, R.caseTemp or 0)
-    local tooHot = hot > CFG.hotTemp and R.steamMax > 0 and R.steamMade + R.steam >= R.steamMax * 0.9
-    if tooHot then
-      surplus = math.max(surplus, 0) + want * math.min(1, (hot - CFG.hotTemp) / CFG.hotTemp)
-    end
-    -- PI controller in velocity form: react to the change in surplus (P) plus a slow push on the
-    -- surplus itself (I). Tuned for the real reactor, which responds within seconds.
-    local prev = lastSurplus or surplus
-    local step = clamp((0.5 * (surplus - prev) + 0.2 * CFG.control * surplus) / CFG.steamPerRod, -2, 2)
-    lastSurplus = surplus
-    if now < settleUntil then step = 0 end
-    -- The water reading can be taken right after the reactor boiled this tick's steam and before
-    -- the turbines' water comes back, so a full tank reads as (tank - steam made). What was in the
-    -- tank before boiling is water + steam made: a real shortage shows as that falling short.
-    local water = R.waterMax > 0 and math.min(1, (R.water + R.steamMade) / R.waterMax) or 0
-    if water < 0.05 then
-      step = 1
-      controlNote = "OUT OF WATER: rods in"
-    elseif water < 0.2 and step < 0 then
-      step = 0
-      controlNote = "LOW WATER: holding"
-    elseif demand > want then
-      controlNote = "At " .. short(R.steamMax) .. " mB/t limit"
-    elseif tooHot then
-      controlNote = "Too hot: rods in"
-    else
-      controlNote = surplus < -want * 0.02 and "Raising steam" or
-                    surplus > want * 0.02 and "Lowering steam" or "Steady"
-    end
-    rods = clamp(rods + step, 0, 100)
+    shortSince = nil
+    if steamLimit and not retryAt and perRod and rods > 5 and perRod * 100 > steamLimit * 1.5 then steamLimit = nil end
+    if retryAt and now >= retryAt then steamLimit, retryAt = nil, nil
+    -- a lone turbine held back by the limit, with water and steam to spare: let it have more
+    elseif retryAt and steamLimit < 2000 and tank > 0.15 and water > 0.9 then steamLimit = steamLimit * 1.004 end
   end
+end
+
+local function controlReactor(now)
+  if not R.ok then controlNote = "Reactor not connected"; return end
+  if rodCount == 0 then return end
+  if rods == nil then rods = averageRods(); rodsFelt = rods end
+  if R.cooled then controlSteam(now) else controlPassive() end
   applyRods(rods)
-  if demand > 0 and not R.active then try(reactor, "setActive", true) end
+  local on = not R.cooled or demand > 0
+  if on and not R.active and pcall(reactor.setActive, true) then R.active = true end
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -563,7 +614,7 @@ end
 ---------------------------------------------------------------------------------------------------
 -- dashboard content
 
-local history = {}          -- total RF/t samples
+local history = {}          -- total FE/t samples
 local historyEvery = 60     -- seconds per sample (the graph moves once a minute)
 local lastHistory = -1000
 local startTime = os.clock()
@@ -584,7 +635,7 @@ local function drawOverview(cv)
   cvClear(cv, C.black)
   local w, h = cv.w, cv.h
   cvFill(cv, 1, 1, w, 1, C.grey)
-  cvWrite(cv, 2, 1, "REACTOR + TURBINES  " .. VERSION, C.white, C.grey)
+  cvWrite(cv, 2, 1, (#turbines > 0 and "REACTOR + TURBINES  " or "REACTOR  ") .. VERSION, C.white, C.grey)
   local up = os.clock() - startTime
   local clock = string.format("up %dh %02dm", math.floor(up / 3600), math.floor(up % 3600 / 60))
   cvWrite(cv, w - #clock, 1, clock, C.white, C.grey)
@@ -593,79 +644,66 @@ local function drawOverview(cv)
   local lx, rx = 2, 3 + half
   local inner = half - 2
 
-  -- reactor panel
-  panel(cv, lx, 3, half, 21, "REACTOR")
+  panel(cv, lx, 3, half, 18, "REACTOR")
   local y = 5
+  local function line(key, value, colour) kv(cv, lx + 1, y, inner, key, value, colour); y = y + 1 end
+  local function bar(key, value, most, colour)
+    cvWrite(cv, lx + 1, y, key, C.lightGrey)
+    cvBar(cv, lx + 12, y, inner - 11, most > 0 and value / most or 0, colour, short(value) .. " / " .. short(most))
+    y = y + 1
+  end
   if not R.ok then
     cvWrite(cv, lx + 1, y, "Not connected", C.red)
   else
-    local status = R.active and "ONLINE" or "OFFLINE"
-    kv(cv, lx + 1, y, inner, "Status", status, R.active and C.lime or C.red); y = y + 1
-    kv(cv, lx + 1, y, inner, "Cooling", R.cooled and "active (steam)" or "passive", R.cooled and C.lime or C.orange); y = y + 1
-    kv(cv, lx + 1, y, inner, "Control rods", dec(rods or 0, 1) .. "%  (" .. rodCount .. " rods)"); y = y + 1
-    kv(cv, lx + 1, y, inner, "Controller", controlNote, C.yellow); y = y + 2
-    kv(cv, lx + 1, y, inner, "Steam made", commas(round(R.steamMade, 10)) .. " mB/t"); y = y + 1
-    kv(cv, lx + 1, y, inner, "Turbines want", commas(demand) .. " mB/t"); y = y + 1
-    cvWrite(cv, lx + 1, y, "Water", C.lightGrey)
-    cvBar(cv, lx + 14, y, inner - 13, R.waterMax > 0 and R.water / R.waterMax or 0, C.blue,
-      short(R.water) .. " / " .. short(R.waterMax)); y = y + 1
-    cvWrite(cv, lx + 1, y, "Steam tank", C.lightGrey)
-    cvBar(cv, lx + 14, y, inner - 13, R.steamMax > 0 and R.steam / R.steamMax or 0, C.lightGrey,
-      short(R.steam) .. " / " .. short(R.steamMax)); y = y + 2
-    kv(cv, lx + 1, y, inner, "Fuel temp", commas(R.fuelTemp) .. " C"); y = y + 1
-    kv(cv, lx + 1, y, inner, "Casing temp", commas(R.caseTemp) .. " C"); y = y + 1
-    cvWrite(cv, lx + 1, y, "Fuel", C.lightGrey)
-    cvBar(cv, lx + 14, y, inner - 13, R.fuelMax > 0 and R.fuel / R.fuelMax or 0, C.yellow,
-      short(R.fuel) .. " mB  " .. pct(R.fuelMax > 0 and R.fuel / R.fuelMax or 0)); y = y + 1
-    kv(cv, lx + 1, y, inner, "Waste", commas(R.waste) .. " mB"); y = y + 1
-    kv(cv, lx + 1, y, inner, "Fuel burn", dec(R.burn, 3) .. " mB/t"); y = y + 1
-    kv(cv, lx + 1, y, inner, "Ingots per minute", dec(R.burn * 1.2, 2)); y = y + 1
-    kv(cv, lx + 1, y, inner, "Reactivity", string.format("%d%%", math.floor(R.reactivity + 0.5)))
+    line("Status", R.active and "ONLINE" or "OFFLINE", R.active and C.lime or C.red)
+    line("Control rods", dec(rods or 0, 1) .. "%  (" .. rodCount .. " rods)")
+    line("Control", controlNote, C.yellow)
+    y = y + 1
+    if R.cooled then
+      line("Steam made", commas(round(R.steamMade, 10)) .. " mB/t")
+      line("Turbines take", commas(demand) .. " mB/t")
+      bar("Water", R.water, R.waterMax, C.blue)
+      bar("Steam", R.steam, R.steamMax, C.lightGrey)
+    else
+      line("Power made", commas(round(R.energyMade, 100)) .. " FE/t")
+      bar("Buffer", R.energy, R.energyMax, C.red)
+    end
+    y = y + 1
+    line("Fuel temp", commas(R.fuelTemp) .. " C", R.fuelTemp > CFG.hotTemp and C.red or C.white)
+    line("Casing temp", commas(R.caseTemp) .. " C")
+    bar("Fuel", R.fuel, R.fuelMax, C.yellow)
+    line("Waste", commas(R.waste) .. " mB")
+    line("Ingots per hour", dec(R.burn * 72, 1))
   end
 
-  -- totals panel
-  panel(cv, rx, 3, half, 21, "POWER")
-  local bigRF = commas(round(totals.rf or 0, 100))
-  cvBig(cv, rx + 2, 5, bigRF, C.lime)
-  cvWrite(cv, rx + 2, 10, "RF/t", C.lime)
+  panel(cv, rx, 3, half, 18, "POWER")
+  cvBig(cv, rx + 2, 5, commas(round(totals.rf or 0, 100)), C.lime)
+  cvWrite(cv, rx + 2, 10, "FE/t", C.lime)
   y = 12
-  kv(cv, rx + 1, y, inner, "Turbines", string.format("%d on / %d standby / %d off",
-    totals.running or 0, totals.standby or 0, totals.offline or 0)); y = y + 1
-  kv(cv, rx + 1, y, inner, "Steam used", commas(totals.flow or 0) .. " mB/t"); y = y + 1
-  kv(cv, rx + 1, y, inner, "Average RPM", commas(round(totals.rpm or 0, 10))); y = y + 1
-  kv(cv, rx + 1, y, inner, "RF per mB steam", dec((totals.flow or 0) > 0 and totals.rf / totals.flow or 0, 2)); y = y + 1
-  local perIngot = (R.burn or 0) > 0 and (totals.rf or 0) / R.burn * 1000 or 0
-  kv(cv, rx + 1, y, inner, "RF per ingot", perIngot > 0 and short(perIngot) or "-"); y = y + 1
-  cvWrite(cv, rx + 1, y, "Buffers", C.lightGrey)
-  cvBar(cv, rx + 14, y, inner - 13, totals.buffer or 0, C.red, pct(totals.buffer or 0)); y = y + 2
-  cvWrite(cv, rx + 1, y, "Peripheral: " .. (reactorName or "-"), C.grey)
-
-  -- storage: connected tanks, added up by fluid (water and steam first)
-  local keys = {}
-  for k in pairs(storage) do keys[#keys + 1] = k end
-  local order = { water = 1, steam = 2, empty = 99 }
-  table.sort(keys, function(a, b) return (order[a] or 50) < (order[b] or 50) or ((order[a] or 50) == (order[b] or 50) and a < b) end)
-  local sy = 25
-  local sh = math.max(1, #keys) + 2
-  panel(cv, lx, sy, w - 2, sh, string.format("STORAGE (%d tank%s)", #tanks, #tanks == 1 and "" or "s"))
-  if #keys == 0 then
-    cvWrite(cv, lx + 1, sy + 1, "No tanks connected", C.grey)
+  local function rline(key, value) kv(cv, rx + 1, y, inner, key, value); y = y + 1 end
+  if #turbines > 0 then
+    rline("Turbines", string.format("%d on / %d standby / %d off", totals.running or 0, totals.standby or 0, totals.offline or 0))
+    rline("Average RPM", commas(round(totals.rpm or 0, 10)))
+    rline("FE per mB steam", dec((totals.flow or 0) > 0 and totals.rf / totals.flow or 0, 1))
   end
-  for i, k in ipairs(keys) do
-    local s = storage[k]
-    local barColour = k == "water" and C.blue or k == "steam" and C.lightGrey or C.cyan
-    local label = k == "empty" and "Empty tanks" or s.label
-    cvWrite(cv, lx + 1, sy + i, label, C.lightGrey)
-    local text = k == "empty" and (commas(s.capacity) .. " mB free in " .. s.count .. " tank" .. (s.count == 1 and "" or "s"))
-      or (commas(s.amount) .. " / " .. commas(s.capacity) .. " mB  " .. pct(s.capacity > 0 and s.amount / s.capacity or 0))
-    cvBar(cv, lx + 16, sy + i, w - 20, s.capacity > 0 and s.amount / s.capacity or 0, barColour, text)
+  rline("FE per ingot", num(R.burn) > 0 and short((totals.rf or 0) / R.burn * 1000) or "-")
+  y = y + 1
+  if bank then
+    cvWrite(cv, rx + 1, y, bank.kind, C.lightGrey); y = y + 1
+    if bank.fill then
+      cvBar(cv, rx + 1, y, inner, bank.fill, C.red, short(bank.energy) .. " / " .. short(bank.energyMax) .. "  " .. pct(bank.fill))
+    else
+      cvWrite(cv, rx + 1, y, "not answering", C.red)
+    end
+  else
+    cvWrite(cv, rx + 1, y, "Buffers", C.lightGrey); y = y + 1
+    cvBar(cv, rx + 1, y, inner, totals.buffer or 0, C.red, pct(totals.buffer or 0))
   end
 
-  -- history graph of total RF/t
-  local gy = sy + sh + 1
+  local gy = 22
   local gh = h - gy - 1
   if gh >= 5 then
-    panel(cv, lx, gy, w - 2, gh + 1, string.format("TOTAL RF/t, last %d min", math.floor((w - 4) * historyEvery / 60)))
+    panel(cv, lx, gy, w - 2, gh + 1, string.format("FE/t, last %d min", math.floor((w - 4) * historyEvery / 60)))
     local maxv = 1
     for _, v in ipairs(history) do if v > maxv then maxv = v end end
     cvWrite(cv, w - 2 - #short(maxv), gy, short(maxv), C.white, C.blue)
@@ -673,11 +711,10 @@ local function drawOverview(cv)
     local first = math.max(1, #history - gw + 1)
     for i = first, #history do
       local col = lx + 1 + (i - first)
-      local bar = math.floor(history[i] / maxv * (gh - 1) + 0.5)
-      cvFill(cv, col, gy + gh - bar, 1, bar, C.green)
+      local up = math.floor(history[i] / maxv * (gh - 1) + 0.5)
+      cvFill(cv, col, gy + gh - up, 1, up, C.green)
     end
   end
-  cvWrite(cv, 2, h, cv.name or "", C.grey)
 end
 
 local CARD_W, CARD_H = 27, 7
@@ -689,14 +726,14 @@ local function drawCard(cv, x, y, t)
   cvWrite(cv, x + 1, y, t.label, C.white, stateColour)
   cvWrite(cv, x + CARD_W - 2 - #(t.state or ""), y, t.state or "", C.white, stateColour)
   if not t.ok then
-    cvWrite(cv, x + 1, y + 2, "not connected", C.red)
-    cvWrite(cv, x + 1, y + 3, t.name, C.grey)
+    cvWrite(cv, x + 1, y + 2, "not complete or not", C.red)
+    cvWrite(cv, x + 1, y + 3, "loaded: " .. t.name:match("[^_]*$"), C.red)
     return
   end
-  local rpmColour = (t.rpm > 2400 and t.rpm < 2900) and C.lime or (t.rpm > 2900 and C.red or C.yellow)
-  kv(cv, x + 1, y + 1, CARD_W - 3, "RPM", commas(round(t.rpm, 10)), rpmColour)
-  kv(cv, x + 1, y + 2, CARD_W - 3, "RF/t", commas(round(t.rf, 100)))
-  kv(cv, x + 1, y + 3, CARD_W - 3, "Steam", commas(t.flow) .. "/" .. commas(t.flowMax) .. " mB/t")
+  local near = t.target and math.abs(t.rpm - t.target) <= t.target * 0.06
+  kv(cv, x + 1, y + 1, CARD_W - 3, "RPM", commas(round(t.rpm, 10)), near and C.lime or C.yellow)
+  kv(cv, x + 1, y + 2, CARD_W - 3, "FE/t", commas(round(t.rf, 100)))
+  kv(cv, x + 1, y + 3, CARD_W - 3, "Steam", commas(t.flow) .. "/" .. commas(t.active and t.flowMax or 0) .. " mB/t")
   kv(cv, x + 1, y + 4, CARD_W - 3, "Coils", t.coils and "ON" or "OFF", t.coils and C.lime or C.orange)
   cvWrite(cv, x + 1, y + 5, "Buf", C.lightGrey)
   cvBar(cv, x + 5, y + 5, CARD_W - 7, t.buffer, C.red, pct(t.buffer))
@@ -708,24 +745,20 @@ local function drawTurbines(cv, list, title)
   cvWrite(cv, 2, 1, title, C.white, C.grey)
   local perRow = math.max(1, math.floor((cv.w - 1) / CARD_W))
   for i, t in ipairs(list) do
-    local col = (i - 1) % perRow
-    local row = math.floor((i - 1) / perRow)
-    drawCard(cv, 2 + col * CARD_W, 3 + row * CARD_H, t)
+    drawCard(cv, 2 + (i - 1) % perRow * CARD_W, 3 + math.floor((i - 1) / perRow) * CARD_H, t)
   end
-  cvWrite(cv, 2, cv.h, cv.name or "", C.grey)
 end
 
 local function cardsFit(w, h)
-  return math.floor((w - 1) / CARD_W) * math.floor((h - 3) / CARD_H)
+  return math.floor((w - 1) / CARD_W) * math.floor((h - 1) / CARD_H)
 end
 
 -- Picks the text size by working out what fits instead of trying sizes on the monitor: every
--- setTextScale rebuilds the monitor's screen on the computer thread, and ComputerCraft 1.63 can
--- crash the server if the main thread sends that screen to a nearby player mid-rebuild. So the
+-- setTextScale rebuilds the monitor's screen and sends all of it to nearby players again. So the
 -- size is set once (plus once at the start, to learn how many blocks the monitor is), and only
 -- again when it really changes. `mon` is the monitor's table (p = the peripheral), which keeps
 -- the size last set; fits(w, h) says whether w x h characters are enough.
-local function charsAt(blocks, scale, pixels)   -- CC 1.63's own sizing (TileMonitor)
+local function charsAt(blocks, scale, pixels)   -- how CC sizes monitors
   return math.max(math.floor((blocks - 0.3125) / (scale * pixels * 0.015625) + 0.5), 1)
 end
 local function fitTextScale(mon, fits, fixed)
@@ -775,12 +808,12 @@ end
 local function drawAll()
   if #monitors == 0 then return end
   local turbineMons = {}
-  for i = 2, #monitors do turbineMons[#turbineMons + 1] = monitors[i] end
+  if #turbines > 0 then for i = 2, #monitors do turbineMons[#turbineMons + 1] = monitors[i] end end
   -- the turbines are spread evenly over the turbine monitors
   local share = #turbineMons > 0 and math.max(1, math.ceil(#turbines / #turbineMons)) or 0
 
   local first = monitors[1]
-  setupCanvas(first, function(w, h) return w >= 80 and h >= 30 end, "overview")
+  setupCanvas(first, function(w, h) return w >= 70 and h >= 22 end, "overview")
   if first.canvas then
     drawOverview(first.canvas)
     if not pcall(cvFlush, first.canvas, first.p) then first.canvas = nil end
@@ -794,8 +827,7 @@ local function drawAll()
       local count = math.min(cardsFit(cv.w, cv.h), share)
       local list = {}
       for i = index, math.min(#turbines, index + count - 1) do list[#list + 1] = turbines[i] end
-      local title = #list > 0 and string.format("TURBINES %s - %s", list[1].label, list[#list].label) or "TURBINES"
-      drawTurbines(cv, list, title)
+      drawTurbines(cv, list, #list > 0 and string.format("TURBINES %s - %s", list[1].label, list[#list].label) or "TURBINES")
       index = index + count
       if not pcall(cvFlush, cv, m.p) then m.canvas = nil end
     end
@@ -805,173 +837,76 @@ end
 -- the computer's own screen: a short summary
 local function drawTerminal()
   term.setBackgroundColour(colours.black)
+  term.setTextColour(colours.white)
   term.clear()
   term.setCursorPos(1, 1)
-  print("brcontrol " .. VERSION .. (COMMIT and (" (" .. COMMIT .. ")") or "") .. " - reactor + turbine controller")
+  print("brcontrol " .. VERSION .. (COMMIT and (" (" .. COMMIT .. ")") or ""))
   print("")
   print("Reactor:  " .. (R.ok and ((R.active and "online" or "offline") .. ", rods " .. dec(rods or 0, 1) .. "%") or "not connected"))
-  print("Steam:    " .. commas(R.steamMade or 0) .. " made / " .. commas(demand) .. " wanted mB/t")
-  print("Water:    " .. commas(R.water or 0) .. " / " .. commas(R.waterMax or 0) .. " mB")
+  if R.ok and R.cooled then
+    print("Steam:    " .. commas(R.steamMade) .. " made, " .. commas(demand) .. " taken (mB/t)")
+    print("Water:    " .. commas(R.water) .. " / " .. commas(R.waterMax) .. " mB")
+  end
   print("Control:  " .. controlNote)
-  print("Power:    " .. commas(totals.rf or 0) .. " RF/t")
-  print(string.format("Turbines: %d running, %d standby, %d offline", totals.running or 0, totals.standby or 0, totals.offline or 0))
+  print("Power:    " .. commas(totals.rf or 0) .. " FE/t")
+  if #turbines > 0 then
+    print(string.format("Turbines: %d running, %d standby, %d offline", totals.running or 0, totals.standby or 0, totals.offline or 0))
+  end
+  print("Bank:     " .. (bank and (bank.kind .. (bank.fill and (" " .. pct(bank.fill)) or " not answering")) or "none"))
   print("Monitors: " .. #monitors)
-  print("Link:     " .. link.state)
   print("")
   print("Press Q to stop (the reactor keeps its rods).")
 end
 
 ---------------------------------------------------------------------------------------------------
--- reporting to the brlink relay (for dashboards elsewhere, e.g. on another planet)
-
-local function reportName()
-  local l = (os.getComputerLabel() or ""):gsub("[^%w_-]", "")
-  if l ~= "" then return l:sub(1, 32) end
-  return "reactor-" .. os.getComputerID()
-end
-
-local function readKey()
-  local h = fs.open("brlink.key", "r")
-  if not h then return nil end
-  local k = (h.readAll() or ""):gsub("%s", "")
-  h.close()
-  return k ~= "" and k or nil
-end
-
--- A compact Lua table literal (textutils.serialize adds a lot of whitespace).
-local function ser(v)
-  local kind = type(v)
-  if kind == "number" then
-    if v ~= v or v == math.huge or v == -math.huge then return "nil" end
-    return tostring(math.floor(v * 1000 + 0.5) / 1000)
-  elseif kind == "string" then
-    return string.format("%q", v)
-  elseif kind == "boolean" then
-    return tostring(v)
-  elseif kind == "table" then
-    local parts = {}
-    if #v > 0 then
-      for _, x in ipairs(v) do parts[#parts + 1] = ser(x) end
-    else
-      for k, x in pairs(v) do parts[#parts + 1] = k .. "=" .. ser(x) end
-    end
-    return "{" .. table.concat(parts, ",") .. "}"
-  end
-  return "nil"
-end
-
--- Sends the latest readings, without waiting for the answer: it arrives as an http_success or
--- http_failure event in the main loop. (No request headers: CC 1.63 can't send them with a POST,
--- so the key goes on the first line.)
-local function report(now)
-  if CFG.reportURL == "" or not http then link.state = "off"; return end
-  if link.pending then
-    if now - link.since < 30 then return end
-    link.pending, link.state = nil, "no answer from the relay"
-  end
-  local key = readKey()
-  if not key then link.state = "off (no brlink.key file)"; return end
-  local list = {}
-  for _, t in ipairs(turbines) do
-    list[#list + 1] = { n = t.label, ok = t.ok and true or false, state = t.state or "?", rpm = t.rpm,
-                        rf = t.rf, flow = t.flow, buffer = t.buffer, coils = t.coils and true or false }
-  end
-  local body = ser({
-    v = VERSION, sha = COMMIT, up = now - startTime, day = os.day(), time = os.time(),
-    reactor = {
-      ok = R.ok, active = R.active and true or false, rods = rods, control = controlNote,
-      steamMade = R.steamMade, demand = demand, steam = R.steam, steamMax = R.steamMax,
-      water = R.water, waterMax = R.waterMax, fuelTemp = R.fuelTemp, caseTemp = R.caseTemp,
-      fuel = R.fuel, fuelMax = R.fuelMax, waste = R.waste, burn = R.burn, reactivity = R.reactivity,
-    },
-    totals = totals,
-    turbines = list,
-  })
-  local url = CFG.reportURL .. "/report/" .. reportName()
-  if pcall(http.request, url, key .. "\n" .. body) then
-    link.pending, link.since = url, now
-    if link.state:sub(1, 2) ~= "ok" then link.state = "connecting..." end
-  else
-    link.state = "this computer can't use http"
-  end
-end
-
--- The relay answers "ok", or "update <commit>" after someone ran "update all": then the update
--- program installs that version and reboots (once per version, so a failed download doesn't
--- retry every few seconds).
-local function linkAnswer(event, url, handle)
-  if url ~= link.pending then return end
-  link.pending = nil
-  local answer = ""
-  if handle then
-    local ok, text = pcall(handle.readAll)
-    answer = ok and text or ""
-    pcall(handle.close)
-  end
-  if event ~= "http_success" then
-    link.state = "refused (wrong key?) or the relay is down"
-    return
-  end
-  link.state = "ok, as " .. reportName()
-  local sha = answer:match("^update (%x+)")
-  if sha and sha ~= COMMIT and sha ~= link.triedUpdate then
-    link.triedUpdate = sha
-    if fs.exists("update") and shell then
-      term.clear(); term.setCursorPos(1, 1)
-      print("Updating to " .. sha .. " (asked through the relay)...")
-      shell.run("update", sha)   -- reboots when it works
-      link.state = "update to " .. sha .. " failed; still running " .. (COMMIT or VERSION)
-    else
-      link.state = "asked to update, but there's no update program"
-    end
-  end
-end
-
----------------------------------------------------------------------------------------------------
 -- main loop
 
-local lastUpdate, lastFullRead, avgBuffer = -1000, -1000, 0
+local lastUpdate, lastFullRead = -1000, -1000
 
--- Every CFG.control seconds: 3 reactor reads and the rod controller. Every CFG.update seconds
--- also: the turbines (4 reads each), tanks, the rest of the reactor, and the dashboard.
 local function tick(now)
   readReactorFast()
   local slow = now - lastUpdate >= CFG.update - 0.01
   if slow then
     lastUpdate = now
     readReactorSlow()
+    readBank()
+    -- once a minute read the settings back and send the rods again: the mod never says whether a
+    -- setting took, and someone may have used the machine's own screen
     local full = now - lastFullRead >= 60
-    if full then lastFullRead = now end
-    for _, t in ipairs(turbines) do readTurbine(t, full) end
-    readStorage()
-    local _
-    _, avgBuffer = controlTurbines(now)
+    if full then lastFullRead = now; rodsSent = nil end
+    for _, t in ipairs(turbines) do readTurbine(t, full, now) end
+    controlTurbines(now)
   end
-  controlReactor()
+  controlReactor(now)
   if not slow then return end
 
-  totals = { rf = 0, flow = 0, rpm = 0, running = 0, standby = 0, offline = 0, buffer = avgBuffer }
-  local spinning = 0
+  totals = { rf = 0, flow = 0, rpm = 0, running = 0, standby = 0, offline = 0, buffer = 0 }
+  local n = 0
   for _, t in ipairs(turbines) do
     if t.ok then
+      n = n + 1
       totals.rf = totals.rf + t.rf
       totals.flow = totals.flow + t.flow
+      totals.buffer = totals.buffer + t.buffer
       if t.state == "STANDBY" or t.state == "SPARE" then totals.standby = totals.standby + 1 else
         totals.running = totals.running + 1
         totals.rpm = totals.rpm + t.rpm
-        spinning = spinning + 1
       end
     else
       totals.offline = totals.offline + 1
     end
   end
-  totals.rpm = spinning > 0 and totals.rpm / spinning or 0
+  totals.rpm = totals.running > 0 and totals.rpm / totals.running or 0
+  totals.buffer = n > 0 and totals.buffer / n or 0
+  if R.ok and not R.cooled then
+    totals.rf = totals.rf + R.energyMade
+    if n == 0 then totals.buffer = R.energyMax > 0 and R.energy / R.energyMax or 0 end
+  end
   if now - lastHistory >= historyEvery then
     history[#history + 1] = totals.rf
     if #history > 400 then table.remove(history, 1) end
     lastHistory = now
   end
-  report(now)
   drawAll()
   drawTerminal()
 end
@@ -980,10 +915,8 @@ scan()
 local rescanAt = os.clock() + 60
 local timer = os.startTimer(0)
 while true do
-  local event, p1, p2 = os.pullEventRaw()
-  if event == "http_success" or event == "http_failure" then
-    linkAnswer(event, p1, p2)
-  elseif event == "timer" and p1 == timer then
+  local event, p1 = os.pullEventRaw()
+  if event == "timer" and p1 == timer then
     local now = os.clock()
     -- Look for added or removed machines once a minute (and when a modem reports a change).
     if now >= rescanAt then pcall(scan); rescanAt = now + 60 end
@@ -997,11 +930,7 @@ while true do
     timer = os.startTimer(CFG.control)
   elseif event == "peripheral" or event == "peripheral_detach" or event == "monitor_resize" then
     rescanAt = os.clock()
-  elseif event == "key" and p1 == keys.q then
-    term.clear(); term.setCursorPos(1, 1)
-    print("brcontrol stopped.")
-    return
-  elseif event == "terminate" then
+  elseif event == "terminate" or (event == "key" and p1 == keys.q) then
     term.clear(); term.setCursorPos(1, 1)
     print("brcontrol stopped.")
     return
