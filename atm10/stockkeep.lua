@@ -15,7 +15,7 @@
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.15"
+local VERSION = "v1.16"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -137,7 +137,7 @@ local function hasReserve() for _, e in ipairs(LIST) do if e.how == "reserve" th
 local function needAll()
   if hasReserve() then return true end
   for _, e in ipairs(LIST) do if online and not can[e.key] then return true end end
-  for _, m in pairs(ui.mode) do if m == "trends" or m == "addall" then return true end end
+  for _, m in pairs(ui.mode) do if m == "trends" or m == "addall" or m == "fields" then return true end end
 end
 
 -- true once a row is far enough under its amount to be worth a job: a quarter of it, at most 256
@@ -364,7 +364,7 @@ end
 
 --------------------------------------------------------------------------------------- the screens
 local MODES = { { "home", " Home " }, { "stock", " Stock " }, { "add", " Add " }, { "trends", " Trends " },
-                { "seeds", " Seeds " } }
+                { "seeds", " Seeds " }, { "fields", " Fields " } }
 
 local rowBg                               -- the background of the row being drawn
 local function put(m, x, y, text, fg, bg)
@@ -501,7 +501,7 @@ local function plot(m, x, y, w, h, vals, lo, hi, col)
 end
 
 local QUICK = { 64, 256, 1024, 4096, 16384, 65536 }
-local drawSeeds, drawAll
+local drawSeeds, drawFields, drawAll
 local update = {}                         -- newer versions found on GitHub, and what was tapped
 local function drawItem(m, name, hits, w, h)
   local key = ui.item[name]
@@ -860,6 +860,79 @@ function drawSeeds(m, name, w, h, hits, mode)
   end
 end
 
+-- what the 5x5 seed fields still take: per field, and what every part is made of (out, then what goes in)
+local FIELD = { { "ae2:growth_accelerator", 7 }, { "farmingforblockheads:red_fertilizer", 17 }, { "mysticalagriculture:prosperity_seed_base", 17 }, { "minecraft:glowstone", 1 } }
+local MADE = {
+  ["ae2:growth_accelerator"] = { 1, { "ae2:fluix_block", 1 }, { "ae2:quartz_glass", 2 }, { "ae2:fluix_glass_cable", 2 }, { "minecraft:iron_ingot", 4 } },
+  ["ae2:fluix_block"] = { 1, { "ae2:fluix_crystal", 4 } },
+  ["ae2:fluix_glass_cable"] = { 4, { "ae2:quartz_fiber", 1 }, { "ae2:fluix_crystal", 2 } },
+  ["ae2:quartz_fiber"] = { 3, { "ae2:certus_quartz_dust", 3 }, { "minecraft:glass", 6 } },
+  ["ae2:quartz_glass"] = { 4, { "ae2:certus_quartz_dust", 5 }, { "minecraft:glass", 4 } },
+  ["ae2:fluix_crystal"] = { 2, { "ae2:charged_certus_quartz_crystal", 1 }, { "minecraft:quartz", 1 }, { "minecraft:redstone", 1 } },
+  ["ae2:charged_certus_quartz_crystal"] = { 1, { "ae2:certus_quartz_crystal", 1 } },
+  ["ae2:certus_quartz_dust"] = { 1, { "ae2:certus_quartz_crystal", 1 } },
+  ["minecraft:glass"] = { 1, { "minecraft:sand", 1 } },
+  ["farmingforblockheads:red_fertilizer"] = { 4, { "minecraft:red_dye", 3 }, { "minecraft:bone_meal", 3 }, { "minecraft:gold_nugget", 2 }, { "minecraft:wheat_seeds", 1 } },
+  ["mysticalagriculture:prosperity_seed_base"] = { 1, { "mysticalagriculture:prosperity_shard", 4 }, { "minecraft:wheat_seeds", 1 } },
+}
+-- raw things in the order they are shown
+local RAW = { "ae2:certus_quartz_crystal", "minecraft:quartz", "minecraft:redstone", "minecraft:iron_ingot", "minecraft:sand", "mysticalagriculture:prosperity_shard",
+  "minecraft:wheat_seeds", "minecraft:red_dye", "minecraft:bone_meal", "minecraft:gold_nugget" }
+local CALLED = { ["ae2:growth_accelerator"] = "AE Growth Accelerator", ["ae2:certus_quartz_crystal"] = "Certus Quartz", ["minecraft:quartz"] = "Nether Quartz" }
+local function called(id) return CALLED[id] or (id:gsub("^.*:", ""):gsub("_", " "):gsub("(%a)(%a*)", function(a, b) return a:upper() .. b end)) end
+local function fieldNeeds(n)
+  local have, left, need, rows = {}, {}, {}, {}
+  for _, l in ipairs({ can or {}, all or {} }) do   -- the full list wins; both have the same totals
+    local sum = {}
+    for _, it in pairs(l) do sum[it.name] = (sum[it.name] or 0) + it.count end
+    for id, c in pairs(sum) do have[id] = c end
+  end
+  for id, c in pairs(have) do left[id] = c end
+  -- a part is worked out only after everything that uses it, so rounding up happens once
+  local order, seen = {}, {}
+  local function visit(id) if seen[id] then return end seen[id] = true
+    for i = 2, #(MADE[id] or {}) do visit(MADE[id][i][1]) end table.insert(order, 1, id) end
+  for i = #FIELD, 1, -1 do visit(FIELD[i][1]) end
+  for _, f in ipairs(FIELD) do need[f[1]] = f[2] * n end
+  for _, id in ipairs(order) do
+    local r, miss = MADE[id], (need[id] or 0) - (left[id] or 0)
+    if r and miss > 0 then local times = math.ceil(miss / r[1]); for i = 2, #r do need[r[i][1]] = (need[r[i][1]] or 0) + times * r[i][2] end end
+  end
+  rows[1] = "TO PLACE AND PLANT"
+  for _, f in ipairs(FIELD) do rows[#rows + 1] = { called(f[1]), need[f[1]], have[f[1]] or 0 } end
+  rows[#rows + 1] = "RAW MATERIALS FOR WHAT'S MISSING"
+  local some
+  for _, id in ipairs(RAW) do if (need[id] or 0) > 0 then rows[#rows + 1] = { called(id), need[id], have[id] or 0 }; some = true end end
+  if not some then rows[#rows] = nil end
+  return rows
+end
+function drawFields(m, name, w, h, hits)
+  local n = tonumber(ui.mode["#fields"]) or 35
+  put(m, 2, 3, "Fields to fill:", C.lightGray); put(m, 18, 3, tostring(n), C.yellow)
+  local x = 21
+  for _, d in ipairs({ -5, -1, 1, 5 }) do local t = (d > 0 and "+" or "") .. d; button(m, hits, x, 3, w >= 48 and " " .. t .. " " or t, C.gray, "fieldcount", n + d); x = x + #t + (w >= 48 and 3 or 1) end
+  if not all then put(m, 2, 5, "Counting the ME, this takes a moment.", C.yellow); return end
+  local list, rows = fieldNeeds(n), h - 5
+  local pages = math.max(1, math.ceil(#list / rows))
+  local page = math.max(1, math.min(ui.page[name] or 1, pages))
+  ui.page[name], ui.rows[name] = page, rows
+  local e3 = math.min(w - 1, 70); local e2 = e3 - 8; local e1 = e2 - 8     -- where the three numbers end
+  local function num(e, y, t, col) put(m, e - #t + 1, y, t, col) end
+  for i = 1, math.min(rows, #list - (page - 1) * rows) do
+    local l, y = list[(page - 1) * rows + i], 3 + i
+    if type(l) == "string" then
+      rowBg = C.blue; band(m, y, w); put(m, 2, y, fit(l, e1 - 7), C.yellow); num(e1, y, "NEED"); num(e2, y, "HAVE"); num(e3, y, "SHORT")
+    else
+      stripe(m, i, y, w)
+      local short = l[2] - l[3]
+      put(m, 2, y, fit(l[1], e1 - 9)); num(e1, y, commas(l[2])); num(e2, y, l[3] > 99999 and compact(l[3]) or commas(l[3]), C.lightBlue)
+      num(e3, y, short > 0 and commas(short) or "ok", short > 0 and C.red or C.lime)
+    end
+  end
+  rowBg = nil
+  if pages > 1 then button(m, hits, 2, h, " < ", C.gray, "prev"); put(m, 6, h, page .. "/" .. pages); button(m, hits, 12, h, " > ", C.gray, "next")
+  else put(m, 2, h, fit("Per field: 7 accelerators, 17 plants. Each seed's own stuff is on Seeds.", w - 2), C.gray) end
+end
 local function draw(name, m)
   local w, h = m.getSize()
   local hits = {}
@@ -870,12 +943,12 @@ local function draw(name, m)
   m.setBackgroundColor(C.black); m.clear()
   band(m, 1, w, C.blue)
   local x = 1
-  if w >= 52 then put(m, 2, 1, "STOCKKEEP", C.yellow, C.blue); x = 13 end
-  for _, t in ipairs(MODES) do
+  if w >= 66 then put(m, 2, 1, "STOCKKEEP", C.yellow, C.blue); x = 13 end
+  for _, t in ipairs(MODES) do if x + #t[2] - 1 <= w then
     local on = t[1] == mode or (t[1] == "add" and mode == "addall") or (t[1] == "seeds" and mode == "seedqueue")
     button(m, hits, x, 1, t[2], on and C.white or C.gray, t[1], nil, on and C.black or C.white)
-    x = x + #t[2] + (w >= 42 and 1 or 0)
-  end
+    x = x + #t[2] + (w >= 48 and 1 or 0)
+  end end
   local fresh = update.stockkeep or update.seedmaker
   if w - 8 > x then
     if fresh then button(m, hits, w - 8, 1, " UPDATE ", C.lime, "update", nil, C.black)
@@ -891,6 +964,7 @@ local function draw(name, m)
   end
   if mode == "item" then return drawItem(m, name, hits, w, h) end
   if mode == "home" then return drawHome(m, w, h, hits) end
+  if mode == "fields" then return drawFields(m, name, w, h, hits) end
   if mode == "seeds" or mode == "seedqueue" then return drawSeeds(m, name, w, h, hits, mode) end
 
   local list, rows = rowsFor(mode), h - 4
@@ -1008,9 +1082,9 @@ local function touch(name, x, y)
       local a, e = hit.action, hit.e
       local sure = ui.confirm == e and os.clock() - ui.confirmAt < 5
       ui.confirm = nil
-      if a == "home" or a == "stock" or a == "add" or a == "trends" or a == "seeds" or a == "seedqueue" then
+      if a == "home" or a == "stock" or a == "add" or a == "trends" or a == "seeds" or a == "seedqueue" or a == "fields" then
         ui.mode[name], ui.page[name], seeds.pick[name] = a, 1, nil; save(UI_FILE, ui.mode)
-        if a == "trends" and needAll() and not all then say("Counting the ME, this takes a moment.") end
+        if (a == "trends" or a == "fields") and needAll() and not all then say("Counting the ME, this takes a moment.") end
       elseif a == "which" then
         ui.mode[name], ui.page[name] = ui.mode[name] == "add" and "addall" or "add", 1; save(UI_FILE, ui.mode)
       elseif a == "prev" then ui.page[name] = math.max(1, (ui.page[name] or 1) - 1)
@@ -1027,6 +1101,7 @@ local function touch(name, x, y)
         ui.back[name], ui.item[name], ui.mode[name] = ui.mode[name] or "home", e.key, "item"
       elseif a == "seedpick" then seeds.pick[name], seeds.amount[name] = e, 16; seedCmd({ what = "look" })
       elseif a == "update" or a == "lookup" or a == "send" then update.ask = a; say(a == "update" and "Updating..." or a == "send" and "Sending..." or "Looking for a new version...")
+      elseif a == "fieldcount" then ui.mode["#fields"] = math.max(1, math.min(36, e)); save(UI_FILE, ui.mode)
       elseif a == "seedgroup" then seeds.group[name], ui.page[name] = e, 1
       elseif a == "seedback" then seeds.pick[name] = nil
       elseif a == "seedamount" then seeds.amount[name] = math.max(1, math.min(9999, e))
