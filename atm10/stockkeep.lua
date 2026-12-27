@@ -11,10 +11,11 @@
 -- A row is either "craft" (kept at its amount) or "reserve" (never crafted; a craft that would
 -- take it below its amount is cancelled). Typing on the computer searches the Add page.
 -- UPDATE at the top right appears when GitHub has a newer version; it updates the seed maker too.
--- "Send to Claude" on the Home page posts what the ME holds, its patterns, CPUs, your list and the seed
--- maker's numbers to a private address. It needs the file claude.key: the address, a space, the key.
+-- "Send to Claude" on the Home page saves what the ME holds, its patterns, CPUs, your list and the seed
+-- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
+-- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.14"
+local VERSION = "v1.15"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -657,18 +658,38 @@ local function describe()
   if h then local t = h.readAll() or ""; h.close(); add("## log"); add(t:sub(-8000)) end
   return table.concat(out, "\n"), n
 end
+local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local function base64(t)
+  local out = {}
+  for i = 1, #t, 3 do
+    local a, b, c = t:byte(i, i + 2)
+    local v = a * 65536 + (b or 0) * 256 + (c or 0)
+    local function at(d) local n = math.floor(v / d) % 64 + 1; return B64:sub(n, n) end
+    out[#out + 1] = at(262144) .. at(4096) .. (b and at(64) or "=") .. (c and at(1) or "=")
+    if i % 30000 == 1 then sleep(0) end
+  end
+  return table.concat(out)
+end
+local WHY = { [401] = "wrong or expired key.", [403] = "the key can't write.", [404] = "the key can't see the repo." }
 local function sendSetup()
   local h = fs.open("claude.key", "r")
   local where, key
-  if h then where, key = (h.readAll() or ""):match("(https?://%S+)%s+(%S+)"); h.close() end
-  if not key then return say("Drag the file claude.key onto this computer first.") end
+  if h then where, key = (h.readAll() or ""):match("(https://api%.github%.com/%S+/contents/)%s+([%w_]+)"); h.close() end
+  if not h then return say("Drag the file claude.key onto this computer first.") end
+  if not key or key:find("PASTE") then return say("claude.key has no GitHub key in it yet.") end
   if not http then return say("Not sent: this server has web access turned off.") end
   if not bridge then return say("Not sent: no ME Bridge.") end
   say("Collecting everything..."); drawAll()
   local text, n = describe()
-  local ok, res, why = pcall(http.post, where, text, { ["X-Key"] = key, ["Content-Type"] = "text/plain" })
-  if ok and res then res.close(); say("Sent to Claude: " .. n .. " kinds of item."); log("setup sent, " .. #text .. " bytes")
-  else say("Not sent: " .. tostring(ok and why or res)); log("setup not sent: " .. tostring(ok and why or res)) end
+  local name = ("setup-%.0f.txt"):format(os.epoch("utc"))
+  local ok, res, why, bad = pcall(http.post, { url = where .. name, method = "PUT",
+    headers = { Authorization = "Bearer " .. key, Accept = "application/vnd.github+json", ["Content-Type"] = "application/json" },
+    body = '{"message":"setup report","content":"' .. base64(text) .. '"}' })
+  if ok and res then res.close(); say("Sent to Claude: " .. n .. " kinds of item."); log("setup sent, " .. #text .. " bytes"); return end
+  local code = ok and bad and bad.getResponseCode()
+  if ok and bad then bad.close() end
+  why = WHY[code] or tostring(ok and why or res)
+  say("Not sent: " .. why); log("setup not sent: " .. why)
 end
 local function updater()
   local at = os.clock() + 20
