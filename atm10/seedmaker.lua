@@ -1,10 +1,10 @@
--- Seed Maker 1.5 : pick a Mystical Agriculture seed, pick how many, the computer runs the altar.
+-- Seed Maker 1.6 : pick a Mystical Agriculture seed, pick how many, the computer runs the altar.
 -- Needs: an ME Bridge, an Infusion Altar and its 8 Infusion Pedestals, all on this computer's wired
 -- network, and a redstone block touching the altar (it keeps the altar switched on).
 -- Everything comes out of the ME and the finished seeds go back into the ME.
 -- With a wireless modem on it, stockkeep's Seeds page shows and orders everything from far away.
 -- Save it as startup.lua so it starts by itself. A monitor is used too if there is one.
-local VERSION = "1.5"
+local VERSION = "1.6"
 local STATE = "seedmaker.db"
 
 -- every seed in the pack: essence tier, seed, what goes on the other four pedestals
@@ -224,6 +224,23 @@ mysticalagriculture:prosperity_seed_base 1 minecraft:wheat_seeds
 mysticalagriculture:soulium_seed_base 1 mysticalagriculture:prosperity_seed_base
 mysticalagriculture:soulium_seed_base 2 mysticalagriculture:soulium_dust
 ]]):gmatch("(%S+) (%d+) (%S+)") do CHAIN[what] = CHAIN[what] or {}; table.insert(CHAIN[what], { from, tonumber(n) }) end
+-- what the ME makes out of an essence: what, how many, from how many, of what. When the ME has a pattern for one of these
+-- I count the essence, and that's all there is ("+": there may be other ways to get it, so then I can't be sure).
+local GROWN = {}
+for what, out, per, from, more in ([[
+ae2:certus_quartz_crystal 6 8 certus_quartz
+#c:gems/quartz 12 8 nether_quartz
+#c:gems/diamond 1 9 diamond
+#c:gems/emerald 1 9 emerald
+#c:gems/lapis 12 8 lapis_lazuli
+#c:dusts/redstone 12 8 redstone
+#c:dusts/glowstone 12 8 glowstone
+minecraft:coal 12 8 coal
+minecraft:amethyst_shard 20 8 amethyst
+#c:ingots/iron 6 8 iron +
+#c:ingots/gold 4 8 gold +
+minecraft:copper_ingot 6 8 copper +
+]]):gmatch("(%S+) (%d+) (%d+) (%S+)( ?%+?)\n") do GROWN[what] = { tonumber(out), tonumber(per), "mysticalagriculture:" .. from .. "_essence", more ~= "" } end
 -- the lists show materials first, then mob drops, then everything else
 local GROUPS = { "Materials", "Mob drops", "Other" }
 local GROUP = {}
@@ -414,6 +431,8 @@ local function take(pool, key, n)
   local have = math.min(math.max(0, pool[key]), n)
   pool[key] = pool[key] - have; n = n - have
   if n > 0 and craftable[key] and CHAIN[key] then for _, c in ipairs(CHAIN[key]) do take(pool, c[1], n * c[2]) end end
+  local e = n > 0 and craftable[key] and GROWN[key]
+  if e then pool[e[3]] = pool[e[3]] - math.min(pool[e[3]], math.ceil(n / e[1]) * e[2]) end
 end
 -- what is left after everything the queue still needs, so new orders only count what is really free
 local function leftover()
@@ -448,7 +467,8 @@ local function reach(pool, key, name)
     if craftable[k] and CHAIN[k] then
       for _, c in ipairs(CHAIN[k]) do for l, u in pairs(walk(c[1])) do need[l] = (need[l] or 0) + u * c[2] end end
     else
-      if not at[k] then at[k] = { k == key and name or k:sub(1, 1) == "#" and tagName(k:sub(2)) or label(k), 0, 0, craftable[k] == true, CHAIN[k] ~= nil and not craftable[k] }; list[#list + 1] = at[k] end
+      if not at[k] then at[k] = { k == key and name or k:sub(1, 1) == "#" and tagName(k:sub(2)) or label(k), 0, 0, craftable[k] == true and not (GROWN[k] and not GROWN[k][4]), CHAIN[k] ~= nil and not craftable[k] }; list[#list + 1] = at[k]
+        local e = craftable[k] and GROWN[k]; if e then at[k][3] = math.floor(pool[e[3]] / e[2]) * e[1] end end
       need[k] = 1
     end
     for l, u in pairs(need) do at[l][3] = at[l][3] + pool[k] * u end
