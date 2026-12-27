@@ -12,7 +12,7 @@
 -- take it below its amount is cancelled). Typing on the computer searches the Add page.
 -- UPDATE at the top right appears when GitHub has a newer version; it updates the seed maker too.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.12"
+local VERSION = "v1.13"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -348,7 +348,7 @@ local function install(what, path)        -- true, or nil and why not
   text, why = download(what .. ".lua")
   if not text then return nil, why end
   if text:match('local VERSION = "([^"]+)"') ~= want then return nil, "GitHub is still updating, try again in 5 minutes" end
-  if not (loadstring or load)(text, "@" .. what) then return nil, "the download is damaged" end
+  if not text:find("%-%- end of file%s*$") or not (loadstring or load)(text, "@" .. what) then return nil, "the download is damaged" end
   local ok, bad = pcall(function()
     local h = assert(fs.open(path .. ".new", "w"), "can't write"); h.write(text); h.close()
     assert(fs.getSize(path .. ".new") >= #text, "disk full")
@@ -557,7 +557,7 @@ local function seedMail(from, m)          -- true when the screens should be dra
     if not seeds.id then seeds.id = from; save(SEED_FILE, { id = from }); log("linked to the seed maker, computer " .. from) end
     seeds.list = m.seeds
   elseif not seeds.id then return false
-  elseif m.type == "stock" and type(m.n) == "table" then seeds.n = m.n
+  elseif m.type == "stock" and type(m.n2) == "table" and type(m.parts) == "table" then seeds.n, seeds.parts = m.n2, m.parts
   elseif m.type == "state" and type(m.queue) == "table" then
     seeds.state = m
     while seeds.send[1] and seeds.send[1].seq <= (tonumber(m.ack) or 0) do table.remove(seeds.send, 1) end
@@ -633,6 +633,18 @@ local function seedRows(group)
   for _, i in ipairs(b) do a[#a + 1] = i end
   return a
 end
+-- can the ME come up with n of this? "ok" = ready, "craft" = it has all it takes, "maybe" = it has a
+-- pattern but not one the seed maker can check, "short" + { how many, of what, no pattern }
+local function judge(r, n)
+  if r[1] >= n then return "ok" end
+  local worst, maybe
+  for _, l in ipairs(r[2]) do
+    local miss = n * l[2] - l[3]
+    if miss > 0 then if l[4] then maybe = true elseif not worst then worst = { miss, l[1], l[5] } end end
+  end
+  if worst then return "short", worst end
+  return maybe and "maybe" or "craft"
+end
 -- cut into columns: a heading on top of each one and wherever the next group starts
 local function seedPages(list, rows)
   local pages, page, last = { {} }, nil, nil
@@ -665,22 +677,26 @@ function drawSeeds(m, name, w, h, hits, mode)
     local n = seeds.amount[name] or 16
     button(m, hits, 2, 3, " < Back ", C.gray, "seedback"); put(m, 12, 3, fit(s[2] .. " Seeds", w - 13), TIER[s[3]])
     local v = seeds.n and seeds.n[pick]
-    local lacks, crafts = false, false
+    local lacks, maybe, crafts
     for k, each in ipairs(s[6] and { 4, 4, 1 } or { 8, 1 }) do
       local t, col = "...", C.lightGray
-      if v then
-        local have, makes = v[k * 2 + 1], v[k * 2 + 2]
-        local more = each * n - have
-        if more <= 0 then t, col = "have " .. compact(have), C.lime
-        elseif makes then t, col, crafts = "ME crafts " .. commas(more), C.yellow, true
-        else t, col, lacks = "MISSING " .. commas(more), C.red, true end
+      local r = v and seeds.parts[v[k + 2]]
+      if r then
+        local verdict, why = judge(r, each * n)
+        t, col = "have " .. compact(r[1]), C.lime
+        if verdict == "short" then t, col = "MISSING " .. commas(each * n - math.max(r[1], r[3])), C.red; lacks = lacks or why
+        elseif verdict == "maybe" then t, col, maybe = "ME crafts " .. commas(each * n - r[1]), C.yellow, true
+        elseif verdict == "craft" then t, col, crafts = "ME crafts " .. commas(each * n - r[1]), C.lime, true end
       end
       put(m, 2, 4 + k, fit(commas(each * n) .. " x " .. s[3 + k], w - #t - 3)); put(m, w - #t, 4 + k, t, col)
     end
     local t, col = "Ready: everything is in the ME.", C.lime
     if not v then t, col = "Looking in the ME...", C.lightGray
-    elseif lacks then t, col = "Not enough: " .. commas(v[1]) .. " of " .. commas(n) .. " possible now.", C.red
-    elseif crafts then t, col = "OK if the ME can craft the yellow.", C.yellow end
+    elseif lacks then
+      t, col = "Not enough: " .. commas(v[1]) .. " of " .. commas(n) .. " possible now.", C.red
+      put(m, 2, 9, fit("Short " .. commas(lacks[1]) .. " " .. lacks[2] .. (lacks[3] and " (no pattern)" or ""), w - 2), C.orange)
+    elseif maybe then t, col = "OK if the ME can craft the yellow.", C.yellow
+    elseif crafts then t = "Ready: the ME can craft the rest." end
     put(m, 2, 8, fit(t, w - 2), col)
     put(m, 2, 10, "How many?", C.lightGray); put(m, 13, 10, commas(n), C.yellow)
     local x = 2
@@ -1004,3 +1020,4 @@ local ok, err = pcall(parallel.waitForAny, worker, screens, seedRadio, updater)
 term.setBackgroundColor(C.black); term.setTextColor(C.white); term.clear(); term.setCursorPos(1, 1)
 print("stockkeep stopped" .. ((ok or err == "Terminated") and "." or (": " .. tostring(err))))
 print("Type stockkeep to start it again.")
+-- end of file

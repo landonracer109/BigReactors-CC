@@ -1,10 +1,10 @@
--- Seed Maker 1.3 : pick a Mystical Agriculture seed, pick how many, the computer runs the altar.
+-- Seed Maker 1.4 : pick a Mystical Agriculture seed, pick how many, the computer runs the altar.
 -- Needs: an ME Bridge, an Infusion Altar and its 8 Infusion Pedestals, all on this computer's wired
 -- network, and a redstone block touching the altar (it keeps the altar switched on).
 -- Everything comes out of the ME and the finished seeds go back into the ME.
 -- With a wireless modem on it, stockkeep's Seeds page shows and orders everything from far away.
 -- Save it as startup.lua so it starts by itself. A monitor is used too if there is one.
-local VERSION = "1.3"
+local VERSION = "1.4"
 local STATE = "seedmaker.db"
 
 -- every seed in the pack: essence tier, seed, what goes on the other four pedestals
@@ -157,11 +157,85 @@ local function pretty(id)
   id = id:gsub("^#", ""):gsub("^.*[:/]", ""):gsub("_1x$", "")
   return (id:gsub("_", " "):gsub("(%a)(%w*)", function(a, b) return a:upper() .. b end))
 end
+-- how the ME makes the parts (from the pack's recipes): what, how many it takes, of what.
+-- Only used when the ME has a pattern for "what". A name with # is any item with that tag.
+local CHAIN = {}
+for what, n, from in ([[
+ae2:fluix_block 4 ae2:fluix_crystal
+ae2:quartz_block 4 ae2:certus_quartz_crystal
+allthecompressed:blazing_crystal_block_1x 9 powah:blazing_crystal_block
+allthecompressed:brass_block_1x 9 alltheores:brass_block
+allthecompressed:bronze_block_1x 9 alltheores:bronze_block
+allthecompressed:certus_quartz_block_1x 9 ae2:quartz_block
+allthecompressed:compressed_iron_block_1x 9 pneumaticcraft:compressed_iron_block
+allthecompressed:conductive_alloy_block_1x 9 enderio:conductive_alloy_block
+allthecompressed:constantan_block_1x 9 alltheores:constantan_block
+allthecompressed:dark_steel_block_1x 9 enderio:dark_steel_block
+allthecompressed:electrum_block_1x 9 alltheores:electrum_block
+allthecompressed:end_steel_block_1x 9 enderio:end_steel_block
+allthecompressed:energetic_alloy_block_1x 9 enderio:energetic_alloy_block
+allthecompressed:energized_steel_block_1x 9 powah:energized_steel_block
+allthecompressed:entro_block_1x 9 extendedae:entro_block
+allthecompressed:fluix_block_1x 9 ae2:fluix_block
+allthecompressed:invar_block_1x 9 alltheores:invar_block
+allthecompressed:niotic_crystal_block_1x 9 powah:niotic_crystal_block
+allthecompressed:nitro_crystal_block_1x 9 powah:nitro_crystal_block
+allthecompressed:pulsating_alloy_block_1x 9 enderio:pulsating_alloy_block
+allthecompressed:redstone_alloy_block_1x 9 enderio:redstone_alloy_block
+allthecompressed:sky_steel_block_1x 9 megacells:sky_steel_block
+allthecompressed:soularium_block_1x 9 enderio:soularium_block
+allthecompressed:spirited_crystal_block_1x 9 powah:spirited_crystal_block
+allthecompressed:steel_block_1x 9 alltheores:steel_block
+allthecompressed:vibrant_alloy_block_1x 9 enderio:vibrant_alloy_block
+alltheores:brass_block 9 #c:ingots/brass
+alltheores:bronze_block 9 #c:ingots/bronze
+alltheores:constantan_block 9 #c:ingots/constantan
+alltheores:electrum_block 9 #c:ingots/electrum
+alltheores:invar_block 9 #c:ingots/invar
+alltheores:steel_block 9 #c:ingots/steel
+bigreactors:cyanite_block 9 bigreactors:cyanite_ingot
+bigreactors:graphite_block 9 bigreactors:graphite_ingot
+enderio:conductive_alloy_block 9 enderio:conductive_alloy_ingot
+enderio:dark_steel_block 9 enderio:dark_steel_ingot
+enderio:end_steel_block 9 enderio:end_steel_ingot
+enderio:energetic_alloy_block 9 enderio:energetic_alloy_ingot
+enderio:pulsating_alloy_block 9 enderio:pulsating_alloy_ingot
+enderio:redstone_alloy_block 9 enderio:redstone_alloy_ingot
+enderio:soularium_block 9 enderio:soularium_ingot
+enderio:vibrant_alloy_block 9 enderio:vibrant_alloy_ingot
+extendedae:entro_block 4 #c:gems/entro
+megacells:sky_steel_block 9 #c:ingots/sky_steel
+mekanism:block_refined_glowstone 9 #c:ingots/refined_glowstone
+mekanism:block_refined_obsidian 9 #c:ingots/refined_obsidian
+pneumaticcraft:compressed_iron_block 9 #c:ingots/compressed_iron
+powah:blazing_crystal_block 9 powah:crystal_blazing
+powah:energized_steel_block 9 powah:steel_energized
+powah:niotic_crystal_block 9 powah:crystal_niotic
+powah:nitro_crystal_block 9 powah:crystal_nitro
+powah:spirited_crystal_block 9 powah:crystal_spirited
+mysticalagriculture:prudentium_essence 4 mysticalagriculture:inferium_essence
+mysticalagriculture:tertium_essence 4 mysticalagriculture:prudentium_essence
+mysticalagriculture:imperium_essence 4 mysticalagriculture:tertium_essence
+mysticalagriculture:supremium_essence 4 mysticalagriculture:imperium_essence
+mysticalagradditions:insanium_essence 4 mysticalagriculture:supremium_essence
+mysticalagradditions:insanium_block 9 mysticalagradditions:insanium_essence
+mysticalagriculture:prosperity_seed_base 4 mysticalagriculture:prosperity_shard
+mysticalagriculture:prosperity_seed_base 1 minecraft:wheat_seeds
+mysticalagriculture:soulium_seed_base 1 mysticalagriculture:prosperity_seed_base
+mysticalagriculture:soulium_seed_base 2 mysticalagriculture:soulium_dust
+]]):gmatch("(%S+) (%d+) (%S+)") do CHAIN[what] = CHAIN[what] or {}; table.insert(CHAIN[what], { from, tonumber(n) }) end
 -- the lists show materials first, then mob drops, then everything else
 local GROUPS = { "Materials", "Mob drops", "Other" }
 local GROUP = {}
 for id in ("nether_star dragon_egg experience prismarine"):gmatch("%S+") do GROUP[id] = 2 end
 for id in ("air earth fire water dirt stone deepslate ice wood unexplored_wood basalt limestone marble kivi darkstone coral dye honey nature nether end menril sculk"):gmatch("%S+") do GROUP[id] = 3 end
+local function tagName(tag)               -- c:ingots/iron reads better as "Iron Ingot"
+  local kind, what = tag:match("^c:(%a+)s/(.+)$")
+  if tag:find("^c:storage_blocks/") then return pretty(tag) .. " Block"
+  elseif kind == "ingot" or kind == "dust" then return pretty(what) .. " " .. pretty(kind)
+  elseif tag:find("logs$") then return "Any Log" end
+  return pretty(tag)
+end
 local SEEDS, BYID = {}, {}
 for t, id, mat in DATA:gmatch("(%d) (%S+) (%S+)") do
   local s = { id = id, tier = tonumber(t), label = pretty(id), item = "mysticalagriculture:" .. id .. "_seeds",
@@ -173,12 +247,7 @@ for t, id, mat in DATA:gmatch("(%d) (%S+) (%S+)") do
   elseif mat == "@craft" then s.craft = true
   elseif mat:sub(1, 1) == "#" then s.tag, s.matName = mat:sub(2), pretty(mat)
   else s.mat, s.matName = mat, (mat:find("^allthecompressed:") and "Compressed " or "") .. pretty(mat) end
-  if s.tag then   -- c:ingots/iron reads better as "Iron Ingot"
-    local kind, what = s.tag:match("^c:(%a+)s/(.+)$")
-    if s.tag:find("^c:storage_blocks/") then s.matName = pretty(s.tag) .. " Block"
-    elseif kind == "ingot" or kind == "dust" then s.matName = pretty(what) .. " " .. pretty(kind)
-    elseif s.tag:find("logs$") then s.matName = "Any Log" end
-  end
+  if s.tag then s.matName = tagName(s.tag) end
   s.group = GROUP[id] or s.souls and 2 or 1
   SEEDS[#SEEDS + 1] = s; BYID[id] = s
 end
@@ -249,6 +318,7 @@ local function fullKey(it)                -- "pig 8" for a jar with 8 pig souls,
 end
 local wantTags, kinds = {}, {}           -- kinds: every item seen so far that has the tag
 for _, s in ipairs(SEEDS) do if s.tag then wantTags[s.tag] = true; kinds[s.tag] = {} end end
+local asked = {}                          -- what the ME was asked for -> { at, till, target, n, bad, ran, key }
 local craftable, craftAt = {}, -1e9       -- names and "#tag"s the ME has a pattern for
 local function tagsOf(it, fn)
   if type(it.tags) == "table" then for k, v in pairs(it.tags) do
@@ -256,12 +326,16 @@ local function tagsOf(it, fn)
     if wantTags[tag] then fn(tag) end
   end end
 end
+for _, l in pairs(CHAIN) do for _, c in ipairs(l) do local t = c[1]:match("^#(.+)"); if t then wantTags[t] = true; kinds[t] = kinds[t] or {} end end end
 local function lookAtME()
   local l, pats
   local inside = {}                       -- already on the pedestals and in the altar
   local jobs = { function() l = ask(bridge, "getItems") end }
   if os.clock() - craftAt > 60 then jobs[2] = function() pats = ask(bridge, "getCraftableItems") end end
   for i = 1, #peds + 1 do jobs[#jobs + 1] = function() inside[i] = ask(peds[i] or altar, "list") or {} end end
+  local crafting = {}                     -- crafts running right now: their materials have left the ME already
+  for _, a in pairs(asked) do if a.target then
+    jobs[#jobs + 1] = function() if ask(bridge, "isCrafting", { name = a.target }) == true then crafting[a.key] = a.n end end end end
   all(jobs)
   if type(l) ~= "table" then return false end
   if type(pats) == "table" then
@@ -269,7 +343,7 @@ local function lookAtME()
     for _, it in pairs(pats) do if type(it) == "table" and it.name then
       craftable[it.name] = true; tagsOf(it, function(t) craftable["#" .. t] = true end) end end
   end
-  local s = { n = {}, tag = {}, full = {}, inside = inside }
+  local s = { n = {}, tag = {}, full = {}, inside = inside, crafting = crafting }
   for _, it in pairs(l) do if type(it) == "table" and it.name then
     local c = tonumber(it.count) or 0
     local key = fullKey(it)
@@ -282,6 +356,8 @@ local function lookAtME()
     end
   end end
   stock, stockAt, dirty = s, os.clock(), true
+  for name, a in pairs(asked) do if a.target and not a.ran then   -- seen crafting, or there is more of it now: it worked
+    a.ran = crafting[a.key] ~= nil or (s.n[a.target] or 0) > a.had or nil end end
   return true
 end
 local function matKey(s) return s.souls and s.id .. " " .. ("%g"):format(s.souls) or s.xp and "xp " .. ("%g"):format(s.xp) end
@@ -324,27 +400,89 @@ local function insideOf(s)
   end
   return c
 end
--- what the queue still takes out of the ME, so new orders only count what is really left
-local function promised()
-  local r = {}
-  local function add(s, n) for _, p in ipairs(parts(s)) do r[p[1]] = (r[p[1]] or 0) + p[3] * n end end
-  for _, o in ipairs(queue) do if o.made < o.want then add(BYID[o.id], o.want - o.made) end end
-  if stock and stock.loaded then add(stock.loaded, -1)  -- this one's items have left the ME already
-  elseif stock and making then
-    for key, n in pairs(insideOf(making)) do if r[key] then r[key] = r[key] - n end end
-  end
-  return r
+local function onHand(key)
+  if not stock then return 0 end
+  if key:sub(1, 1) == "#" then local n = 0; for _, c in pairs(stock.tag[key:sub(2)] or {}) do n = n + c end return n end
+  return stock.full[key] and stock.full[key].count or stock.n[key] or 0
 end
--- for the screens: per part { key, label, each, free, the ME can craft it }, and how many seeds that is enough for
-local function outlook(s, r)
-  r = r or promised()
+-- what is in the ME, item by item, as it is first asked for
+local function everything()
+  return setmetatable({}, { __index = function(t, key) local n = onHand(key); rawset(t, key, n); return n end })
+end
+-- uses n of an item: the ready ones first, then what the ME would make them from
+local function take(pool, key, n)
+  local have = math.min(math.max(0, pool[key]), n)
+  pool[key] = pool[key] - have; n = n - have
+  if n > 0 and craftable[key] and CHAIN[key] then for _, c in ipairs(CHAIN[key]) do take(pool, c[1], n * c[2]) end end
+end
+-- what is left after everything the queue still needs, so new orders only count what is really free
+local function leftover()
+  local pool = everything()
+  for key, n in pairs(stock and stock.crafting or {}) do pool[key] = pool[key] + n end
+  -- what is on the pedestals gets used or goes back into the ME; a finished seed in the altar isn't counted as made yet
+  if stock and not stock.loaded then for i, l in pairs(stock.inside) do
+    local n = l[1] and l[1].name
+    if n == JAR or n == CAPSULE then
+      local k = making and matKey(making); if k then pool[k] = pool[k] + 1 end
+    elseif n then
+      pool[n] = pool[n] + 1
+      for tag, names in pairs(kinds) do if names[n] then pool["#" .. tag] = pool["#" .. tag] + 1 end end
+    end
+    if i > #peds and l[2] then for _, s in ipairs(SEEDS) do if s.item == l[2].name then
+      for _, p in ipairs(parts(s)) do pool[p[1]] = pool[p[1]] + p[3] end end end end
+  end end
+  local gone = stock and stock.loaded       -- this one's items have left the ME already
+  for _, o in ipairs(queue) do
+    local s, n = BYID[o.id], o.want - o.made
+    if n > 0 and gone == s then n, gone = n - 1, nil end
+    if n > 0 then for _, p in ipairs(parts(s)) do take(pool, p[1], p[3] * n) end end
+  end
+  return pool
+end
+-- how far one item goes: { ready, { what it is made from in the end }, how many there can be }
+-- a "what" is { label, how many for one, how many there are, the ME has a pattern I don't know, no pattern }
+local function reach(pool, key, name)
+  local list, at = {}, {}
+  local function walk(k)
+    local need = {}
+    if craftable[k] and CHAIN[k] then
+      for _, c in ipairs(CHAIN[k]) do for l, u in pairs(walk(c[1])) do need[l] = (need[l] or 0) + u * c[2] end end
+    else
+      if not at[k] then at[k] = { k == key and name or k:sub(1, 1) == "#" and tagName(k:sub(2)) or label(k), 0, 0, craftable[k] == true, CHAIN[k] ~= nil and not craftable[k] }; list[#list + 1] = at[k] end
+      need[k] = 1
+    end
+    for l, u in pairs(need) do at[l][3] = at[l][3] + pool[k] * u end
+    return need
+  end
+  for l, u in pairs(walk(key)) do at[l][2] = u end
+  local most = math.huge
+  for _, l in ipairs(list) do most = math.min(most, math.floor(l[3] / l[2])) end
+  return { pool[key], list, most }
+end
+-- "ok" = ready, "craft" = the ME has all it takes, "maybe" = the ME has a pattern but I can't check it,
+-- "short" + { how many, of what, no pattern }
+local function judge(r, n)
+  if r[1] >= n then return "ok" end
+  local worst, maybe
+  for _, l in ipairs(r[2]) do
+    local miss = n * l[2] - l[3]
+    if miss > 0 then if l[4] then maybe = true elseif not worst then worst = { miss, l[1], l[5] } end end
+  end
+  if worst then return "short", worst end
+  return maybe and "maybe" or "craft"
+end
+-- for the screens: per part { key, label, each, reach }, and how many seeds that is enough for
+local function outlook(s, pool, memo)
+  pool, memo = pool or leftover(), memo or {}
   local l, most = parts(s), math.huge
-  for _, p in ipairs(l) do p[4] = math.max(0, p[4] - (r[p[1]] or 0)); p[5] = craftable[p[1]] == true; most = math.min(most, math.floor(p[4] / p[3])) end
+  for _, p in ipairs(l) do
+    memo[p[1]] = memo[p[1]] or reach(pool, p[1], p[2])
+    p[4] = memo[p[1]]; most = math.min(most, math.floor(p[4][3] / p[3]))
+  end
   return l, most
 end
 
 ------------------------------------------------------------------------------------------ asking the ME to craft
-local asked = {}                          -- what was asked for -> { at, till, target, n, bad }
 -- "making" = the ME is on it, "cant" = no pattern or it is missing something
 local function craft(name, count, tag)
   local now, a = os.clock(), asked[name]
@@ -353,6 +491,7 @@ local function craft(name, count, tag)
     if a.bad then return "cant" end
     if now - a.at < 6 then return "making" end
     if ask(bridge, "isCrafting", { name = a.target }) == true then a.till, a.ran = now + 30, true; return "making" end
+    if not a.ran and not a.looked then a.looked = true; return "making", true end   -- it may just have finished: count again first
     if a.ran then asked[name] = nil; return "making", true  -- that job is over: look at the ME again before asking for more
     elseif a.n > 4 then count = math.min(count, math.floor(a.n / 2))  -- too big for what is in the ME: try half
     else asked[name] = { till = now + 45, bad = true }; return "cant" end
@@ -367,7 +506,7 @@ local function craft(name, count, tag)
   if not busy and not ask(bridge, "craftItem", { name = target, count = count }) then
     asked[name] = { till = now + 45, bad = true }; return "cant"
   end
-  asked[name] = { at = now, till = now + 30, target = target, n = count, ran = busy }
+  asked[name] = { at = now, till = now + 30, target = target, n = count, ran = busy or nil, had = stock and stock.n[target] or 0, key = tag and "#" .. tag or name }
   return "making"
 end
 
@@ -404,14 +543,14 @@ local function fill(s, left, any)
   local got, jobs = {}, {}
   for i, p in ipairs(peds) do jobs[i] = function() got[i] = slots(p) end end
   all(jobs)
-  local needE, needM, empty, evict = 4, 4, {}, {}
+  local needE, needM, empty, evict, back = 4, 4, {}, {}, {}
   for i, p in ipairs(peds) do
     if not got[i] then return "bad", "I lost a pedestal" end
     local it = got[i][1]
     if not it then empty[#empty + 1] = p
     elseif it.name == s.essence and needE > 0 then needE = needE - 1
     elseif not s.souls and not s.xp and needM > 0 and (it.name == s.mat or s.tag and kinds[s.tag][it.name]) then needM = needM - 1
-    else evict[#evict + 1] = p end
+    else evict[#evict + 1] = p; back[#back + 1] = i end
   end
   if #evict > 0 then
     local ok, j = true, {}
@@ -419,6 +558,14 @@ local function fill(s, left, any)
     all(j)
     if not ok then return "bad", "The ME won't take back what is on a pedestal" end
     for _, p in ipairs(evict) do empty[#empty + 1] = p end
+    for _, i in ipairs(back) do           -- these are in the ME again
+      local l = stock and stock.inside[i]
+      local n = l and l[1] and l[1].name
+      if n == got[i][1].name and n ~= JAR and n ~= CAPSULE then
+        stock.inside[i], stock.n[n] = nil, (stock.n[n] or 0) + 1
+        for tag, names in pairs(kinds) do if names[n] then stock.tag[tag] = stock.tag[tag] or {}; stock.tag[tag][n] = (stock.tag[tag][n] or 0) + 1 end end
+      end
+    end
   end
   local plan = {}
   for _ = 1, needE do plan[#plan + 1] = { name = s.essence, count = 1 } end
@@ -447,10 +594,15 @@ local function supply(o, s, name, count, isMat)
     o.note, o.bad, o.wait = "Need " .. count .. "x " .. s.matName, true, os.clock() + 30; dirty = true; return
   end
   local have = isMat and (matCount(s)) or stock and stock.n[name] or 0
-  local r, over = craft(name, math.max(1, count - have), isMat and s.tag)
-  if over then lookAtME(); o.wait = nil; return end
   local nice = isMat and s.matName or label(name)
+  local far = reach(everything(), isMat and s.tag and "#" .. s.tag or name, nice)
+  local verdict, short = judge(far, count)
+  local ask4 = math.max(1, count - have)
+  if verdict == "short" and far[3] > have then ask4 = math.min(ask4, far[3] - have) end   -- as many as there is stuff for
+  local r, over = craft(name, ask4, isMat and s.tag)
+  if over then lookAtME(); o.wait = nil; return end
   if r == "making" then o.note, o.bad = "ME is crafting " .. nice, false
+  elseif short then o.note, o.bad = "Need " .. short[1] .. " more " .. short[2] .. (short[3] and " (no pattern)" or ""), true
   else o.note, o.bad = "Need " .. math.max(1, count - have) .. " more " .. nice, true end
   o.wait = os.clock() + (r == "making" and 3 or 15)
   dirty = true
@@ -504,6 +656,8 @@ local function makeOne(o, s)
     if (tonumber(got) or 0) < 1 then lookAtME(); return supply(o, s, s.base, left, false) end
     if stock then stock.n[s.base] = math.max(0, (stock.n[s.base] or 1) - 1) end
   end
+  -- all of it arrived, so what the ME was asked for did get made, even if it was too quick to be seen
+  for _, k in ipairs({ s.base, s.essence, s.mat or s.tag }) do if asked[k] and not asked[k].bad then asked[k].ran = true end end
   if stock then
     local c = insideOf(s)
     stock.n[s.essence] = math.max(0, (stock.n[s.essence] or 0) - 4 + (c[s.essence] or 0))
@@ -596,7 +750,7 @@ local function install(what, path)        -- true, or nil and why not
   text, why = download(what .. ".lua")
   if not text then return nil, why end
   if text:match('local VERSION = "([^"]+)"') ~= want then return nil, "GitHub is still updating, try again in 5 minutes" end
-  if not (loadstring or load)(text, "@" .. what) then return nil, "the download is damaged" end
+  if not text:find("%-%- end of file%s*$") or not (loadstring or load)(text, "@" .. what) then return nil, "the download is damaged" end
   local ok, bad = pcall(function()
     local h = assert(fs.open(path .. ".new", "w"), "can't write"); h.write(text); h.close()
     assert(fs.getSize(path .. ".new") >= #text, "disk full")
@@ -667,19 +821,22 @@ local function draw(sc)
     put(2, 4, s.label .. " Seeds", TIERCOL[s.tier])
     local row = 6
     local l, most = outlook(s)
-    local lacks, crafts = false, false
+    local lacks, maybe, crafts
     for _, p in ipairs(l) do
       local n = p[3] * view.n
-      local more = n - p[4]
-      local t, c = "have " .. short(p[4]), colors.lime
+      local v, why = judge(p[4], n)
+      local t, c = "have " .. short(p[4][1]), colors.lime
       if not stock then t, c = "...", colors.gray
-      elseif more > 0 and p[5] then t, c, crafts = "ME crafts " .. more, colors.yellow, true
-      elseif more > 0 then t, c, lacks = "MISSING " .. more, colors.red, true end
+      elseif v == "short" then t, c = "MISSING " .. n - math.max(p[4][1], p[4][3]), colors.red; lacks = lacks or why
+      elseif v == "maybe" then t, c, maybe = "ME crafts " .. n - p[4][1], colors.yellow, true
+      elseif v == "craft" then t, c, crafts = "ME crafts " .. n - p[4][1], colors.lime, true end
       put(3, row, ("%dx %s"):format(n, p[2]):sub(1, w - #t - 5), colors.white); put(w - #t - 1, row, t, c); row = row + 1
     end
     if not stock then put(3, row, "Looking in the ME...", colors.gray)
-    elseif lacks then put(3, row, "Not enough: only " .. short(most) .. " of " .. view.n .. " can be made now.", colors.red)
-    elseif crafts then put(3, row, "OK if the ME can craft the yellow ones.", colors.yellow)
+    elseif lacks then
+      put(3, row, ("%s of %d now. Short %d %s%s"):format(short(most), view.n, lacks[1], lacks[2], lacks[3] and " (no pattern)" or ""):sub(1, w - 3), colors.red)
+    elseif maybe then put(3, row, "OK if the ME can craft the yellow ones.", colors.yellow)
+    elseif crafts then put(3, row, "Ready: the ME has all it takes to craft the rest.", colors.lime)
     else put(3, row, "Ready: everything is in the ME.", colors.lime) end
     row = row + 1
     put(3, row, "How many?", colors.lightGray)
@@ -698,7 +855,7 @@ local function draw(sc)
     if view.search ~= "" then button(10 + #view.search, 3, "x", colors.white, colors.red, function() view.search = "" end) end
     x = 2
     for g = 0, 3 do x = button(x, 4, g == 0 and "All" or GROUPS[g], colors.white, view.group == g and colors.green or colors.gray, function() view.group = g; sc.scroll.seeds = 0 end) end
-    local list, gone = shown(), promised()
+    local list, pool, memo = shown(), leftover(), {}
     local rows = h - 6
     local top = math.max(0, math.min(sc.scroll.seeds or 0, #list - rows)); sc.scroll.seeds, sc.rows = top, rows
     local cw = math.min(w, 54)            -- numbers stay near the names on a wide screen
@@ -709,7 +866,7 @@ local function draw(sc)
       local y = 5 + i
       stripe(i, y, 1)
       put(1, y, "\149", TIERCOL[s.tier]); put(3, y, s.label:sub(1, cw - 24), colors.white)
-      local c; if stock then c = select(2, outlook(s, gone)) end
+      local c; if stock then c = select(2, outlook(s, pool, memo)) end
       local a = c and short(c) or "-"
       put(cw - 12 - #a, y, a, c and c > 0 and colors.lime or colors.gray)
       local b = stock and short(stock.n[s.item] or 0) or "-"
@@ -784,14 +941,19 @@ local function catalogue()
 end
 local function numbers()                  -- per seed: can make, in the ME, essence, material, base
   if not stock then return end
-  local l, gone = {}, promised()
+  local l, pool, memo, all, at = {}, leftover(), {}, {}, {}
   for i, s in ipairs(SEEDS) do
-    local ps, most = outlook(s, gone)
+    local ps, most = outlook(s, pool, memo)
     local t = { most, stock.n[s.item] or 0 }
-    for k, p in ipairs(ps) do t[k * 2 + 1], t[k * 2 + 2] = p[4], p[5] end
+    for k, p in ipairs(ps) do
+      if not at[p[1]] then
+        all[#all + 1] = p[4]; at[p[1]] = #all
+      end
+      t[k + 2] = at[p[1]]
+    end
     l[i] = t
   end
-  rednet.send(link, { type = "stock", n = l }, PROTO)
+  rednet.send(link, { type = "stock", n2 = l, parts = all }, PROTO)
 end
 local function news()
   local q = {}
@@ -887,3 +1049,4 @@ local function ui()
 end
 
 parallel.waitForAny(ui, worker, radio)
+-- end of file
