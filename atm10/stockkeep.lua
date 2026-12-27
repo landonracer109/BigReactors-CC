@@ -1,0 +1,1006 @@
+-- stockkeep: keeps your ME system stocked with autocrafted items (All the Mods 10).
+-- Needs an ME Bridge (Advanced Peripherals) on the ME network, touching this computer or on
+-- wired modems. Advanced Monitors (any number) show the dashboard; each one has its own page.
+--   Home    how everything is doing: stock, crafting, storage, power
+--   Stock   your list: have / keep, - and + to change, x twice to remove
+--   Add     everything the ME can craft; tap one to put it on the list
+--   Trends  what is going up or down, per hour
+--   Seeds   orders Mystical Agriculture seeds from the seed maker at the infusion altar (another
+--           computer): both need a wireless modem, or be on the same wired modems
+-- Tap an item's name on any page for its own page: a graph of the last hour and quick amounts.
+-- A row is either "craft" (kept at its amount) or "reserve" (never crafted; a craft that would
+-- take it below its amount is cancelled). Typing on the computer searches the Add page.
+-- UPDATE at the top right appears when GitHub has a newer version; it updates the seed maker too.
+-- Hold Ctrl+T to stop it.
+local VERSION = "v1.12"
+
+local CFG = {
+  check     = 10,     -- seconds between stock checks
+  listAll   = 60,     -- seconds between full ME listings (only while something needs them)
+  info      = 30,     -- seconds between storage / power readings
+  maxJob    = 1024,   -- most of one item asked for at once
+  freeCPUs  = 1,      -- crafting CPUs left free for you (ignored when there is only one)
+  startWait = 15,     -- seconds after start before the first craft (the ME loading)
+  editWait  = 8,      -- seconds a row waits after you tapped it
+  retry     = 60,     -- seconds before a craft that lacked something is tried again (doubles, up to...)
+  retryMax  = 600,
+  calcWait  = 60,     -- seconds the ME may take to plan a craft
+  stuck     = 600,    -- seconds a craft may run without a single new item before it is flagged
+  window    = 3600,   -- seconds of history behind the per-hour numbers
+  logKeep   = 200,
+}
+local LIST_FILE, UI_FILE, LOG_FILE, SEED_FILE = "stockkeep.list", "stockkeep.pages", "stockkeep.log", "stockkeep.seeds"
+local LADDER = { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536,
+                 131072, 262144, 524288, 1048576 }
+local C = colors
+
+------------------------------------------------------------------------------------------- helpers
+local function commas(n)
+  local s = ("%.0f"):format(math.abs(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse()
+  return (n < 0 and "-" or "") .. (s:gsub("^,", ""))
+end
+local function compact(n)
+  if math.abs(n) < 10000 then return commas(n) end
+  for _, u in ipairs({ { 1e9, "B" }, { 1e6, "M" }, { 1e3, "k" } }) do
+    if math.abs(n) >= u[1] then return (("%.1f"):format(n / u[1]):gsub("%.0$", "")) .. u[2] end
+  end
+end
+local function fit(s, w) s = tostring(s); if #s > w then return s:sub(1, math.max(0, w - 1)) .. "." end return s end
+local function save(file, t)
+  local h = fs.open(file .. ".new", "w")          -- written beside the old one first, so a
+  if not h then return end                        -- server stop can't leave half a file
+  h.write(textutils.serialize(t)); h.close()
+  if fs.exists(file) then fs.delete(file) end
+  fs.move(file .. ".new", file)
+end
+local function load(file)
+  if not fs.exists(file) and fs.exists(file .. ".new") then file = file .. ".new" end
+  local h = fs.open(file, "r")
+  if not h then return {} end
+  local t = textutils.unserialize(h.readAll() or "")
+  h.close()
+  return type(t) == "table" and t or {}
+end
+local logLines = 0
+local function log(text)
+  local h = fs.open(LOG_FILE, "a")
+  if not h then return end
+  h.writeLine(os.date("%d %b %H:%M ") .. text); h.close()
+  logLines = logLines + 1
+  if logLines >= CFG.logKeep then
+    logLines = 0
+    if fs.exists(LOG_FILE .. ".old") then fs.delete(LOG_FILE .. ".old") end
+    fs.move(LOG_FILE, LOG_FILE .. ".old")
+  end
+end
+
+--------------------------------------------------------------------------------------------- state
+local LIST = {}            -- rows: { key, name, nbt, label, keep, how }
+local byKey = {}
+local bridge, online = nil, false
+local can, all = {}, nil   -- key -> { key, name, nbt, label, count, max }: craftable / everything
+local cpus = {}            -- { busy, key, label, n }
+local info = {}            -- storage and power
+local state = {}           -- row key -> { text, col, jobId, job, asked, tryAfter, wait, part, ... }
+local hist = {}            -- key -> { {t, n}, ... }
+local started = os.clock()
+local ui = { hits = {}, page = {}, mode = {}, rows = {}, search = "", message = nil, messageAt = 0,
+             confirm = nil, confirmAt = 0, item = {}, back = {} }
+
+local function keyOf(it) return it.name .. "|" .. (it.nbt or "") end
+local function clean(it)
+  local label = tostring(it.displayName or it.name):gsub("^%s*%[(.*)%]%s*$", "%1")
+  label = label:gsub("\194\167.", ""):gsub("[\128-\255]+", "?")
+  return { key = keyOf(it), name = it.name, nbt = it.nbt, label = label,
+           count = tonumber(it.count) or 0, max = tonumber(it.maxStackSize) or 64 }
+end
+local function reindex() byKey = {}; for _, e in ipairs(LIST) do byKey[e.key] = e end end
+local function saveList() save(LIST_FILE, LIST) end
+local function say(text) ui.message, ui.messageAt = text, os.clock() end
+local function st(e) state[e.key] = state[e.key] or {}; return state[e.key] end
+local function set(e, text, col) local s = st(e); s.text, s.col = text, col end
+
+-- bridge calls answer nil, "REASON" when the ME can't answer; they throw when the bridge is gone
+local function ask(method, ...)
+  if not bridge then return nil, "no bridge" end
+  local r = table.pack(pcall(bridge[method], ...))
+  if not r[1] then return nil, tostring(r[2]) end
+  return r[2], r[3]
+end
+local function findBridge()
+  bridge = peripheral.find("me_bridge")
+end
+
+local function sample(key, t, n)
+  local h = hist[key]
+  if not h then h = {}; hist[key] = h end
+  if #h > 0 and t - h[#h][1] < CFG.listAll - 1 then return end
+  h[#h + 1] = { t, n }
+  while #h > 2 and t - h[1][1] > CFG.window do table.remove(h, 1) end
+end
+local function rate(key)
+  local h = hist[key]
+  if not h or #h < 2 or h[#h][1] - h[1][1] < 120 then return nil end
+  return (h[#h][2] - h[1][2]) * 3600 / (h[#h][1] - h[1][1])
+end
+
+------------------------------------------------------------------------------------------ the work
+local function haveOf(e)
+  local it = can[e.key] or (all and all[e.key])
+  if it then return it.count end
+  return all and 0 or nil
+end
+local function hasReserve() for _, e in ipairs(LIST) do if e.how == "reserve" then return true end end end
+local function needAll()
+  if hasReserve() then return true end
+  for _, e in ipairs(LIST) do if online and not can[e.key] then return true end end
+  for _, m in pairs(ui.mode) do if m == "trends" or m == "addall" then return true end end
+end
+
+-- true once a row is far enough under its amount to be worth a job: a quarter of it, at most 256
+local function isLow(e, have) return have <= e.keep - math.max(1, math.min(256, math.floor(e.keep / 4))) end
+
+local lastAll, lastInfo = -1e9, -1e9
+local function look()
+  online = ask("isOnline") == true
+  if not online then return false end
+  local now = os.clock()
+  local list, why = ask("getCraftableItems")
+  if type(list) ~= "table" then online = false; info.why = why; return false end
+  can = {}
+  for _, it in pairs(list) do
+    if type(it) == "table" and it.name then local c = clean(it); can[c.key] = c end
+  end
+  if now - lastAll >= CFG.listAll and needAll() then
+    local l = ask("getItems")
+    if type(l) == "table" then
+      lastAll, all = now, {}
+      for _, it in pairs(l) do
+        if type(it) == "table" and it.name then
+          local c = clean(it)
+          if all[c.key] then all[c.key].count = all[c.key].count + c.count else all[c.key] = c end
+        end
+      end
+      for key, it in pairs(all) do sample(key, now, it.count) end
+      for key in pairs(hist) do if not all[key] and not can[key] then sample(key, now, 0) end end
+    end
+  end
+  for key, it in pairs(can) do if byKey[key] then sample(key, now, it.count) end end
+  local jobs = ask("getCraftingCPUs")
+  if type(jobs) == "table" then
+    cpus = {}
+    for _, cpu in pairs(jobs) do
+      local c = { busy = cpu.isBusy == true }
+      local j = cpu.craftingJob
+      if type(j) == "table" and type(j.resource) == "table" and j.resource.name then
+        local it = clean(j.resource)
+        c.key, c.label, c.n = it.key, it.label, tonumber(j.quantity) or 0
+      end
+      cpus[#cpus + 1] = c
+    end
+  end
+  if now - lastInfo >= CFG.info then
+    lastInfo = now
+    info.used, info.max = ask("getUsedItemStorage"), ask("getMaxItemStorage")
+    info.power, info.powerMax, info.draw = ask("getStoredEnergy"), ask("getEnergyCapacity"), ask("getEnergyUsage")
+  end
+  return true
+end
+
+-- a craft that lacked something: ask for less next time, and wait longer each time it fails
+local function setback(e, text, smaller)
+  local s = st(e)
+  s.jobId, s.job = nil, nil
+  s.text, s.col = text, C.orange
+  if smaller and (s.asked or 1) > 1 then
+    s.part = math.max(1, math.floor(s.asked / 4)); s.tryAfter = os.clock() + CFG.check
+  else
+    s.wait = math.min(CFG.retryMax, (s.wait or CFG.retry / 2) * 2); s.tryAfter = os.clock() + s.wait
+  end
+  if s.logged ~= text then s.logged = text; log(e.label .. ": " .. text) end
+end
+
+local function first(list)
+  local best
+  for _, it in pairs(type(list) == "table" and list or {}) do
+    if type(it) == "table" and it.name then
+      local c = clean(it)
+      if not best or c.count > best.count then best = c end
+    end
+  end
+  return best
+end
+
+-- events from the bridge about a craft this program asked for
+local function jobEvent(isError, id, what)
+  for _, e in ipairs(LIST) do
+    local s = st(e)
+    if s.jobId == id then
+      if what == "CRAFTING_STARTED" then
+        s.jobId = nil
+        s.running, s.ranAt, s.ranHave = true, os.clock(), haveOf(e) or 0
+        s.text, s.col = "crafting " .. compact(s.asked), C.yellow
+        -- a craft may not take a "reserve" item below its amount
+        local ok, used = pcall(s.job.getUsedItems)
+        for _, it in pairs(ok and type(used) == "table" and used or {}) do
+          local r = type(it) == "table" and it.name and byKey[keyOf(it)]
+          local src = r and (can[r.key] or all and all[r.key])
+          if r and r.how == "reserve" and src then
+            local left = src.count - (tonumber(it.count) or 0)
+            if left < r.keep then
+              ask("cancelCraftingTasks", { name = e.name, nbtHash = e.nbt or "" })
+              s.running = nil
+              setback(e, "would use reserved " .. r.label, true)
+              return true
+            end
+            src.count = left
+          end
+        end
+        s.wait, s.logged = nil, nil
+        log("crafting " .. s.asked .. " " .. e.label)
+      elseif isError then
+        if what == "MISSING_ITEMS" or what == "INCOMPLETE_PLAN" or what == "MISSING_INGREDIENT" then
+          local ok, m = pcall(s.job.getMissingItems)
+          local it = ok and first(m)
+          setback(e, it and ("needs " .. compact(it.count) .. " " .. it.label) or "ingredients missing", true)
+        elseif what == "CPU_TOO_SMALL" then setback(e, "crafting CPU too small", true)
+        elseif what:find("CPU") then
+          -- busy or too small: the ME gives one answer for both, so a free CPU means too small
+          local free = 0
+          for _, c in ipairs(cpus) do if not c.busy then free = free + 1 end end
+          if #cpus == 0 then setback(e, "no crafting CPU", false)
+          elseif free > 0 and what == "NO_SUITABLE_CPU_FOUND" then setback(e, "crafting CPU too small", true)
+          else s.jobId, s.job, s.text, s.col = nil, nil, "waiting for a CPU", C.lightGray end
+        elseif what == "NOT_CRAFTABLE" then setback(e, "no pattern", false)
+        else setback(e, tostring(what):lower():gsub("_", " "), false) end
+      end
+      return true
+    end
+  end
+end
+
+local function work()
+  local now = os.clock()
+  if not look() then return end
+  local crafting, busy = {}, 0
+  for _, c in ipairs(cpus) do
+    if c.busy then busy = busy + 1 end
+    if c.key then crafting[c.key] = (crafting[c.key] or 0) + c.n end
+  end
+  local room = #cpus - busy - (#cpus > 1 and CFG.freeCPUs or 0)
+  for _, e in ipairs(LIST) do if st(e).jobId then room = room - 1 end end   -- still being planned
+  local want = {}
+  for _, e in ipairs(LIST) do
+    local s, have = st(e), haveOf(e)
+    if e.how == "reserve" then
+      if not have then set(e, "counting...", C.lightGray)
+      elseif have < e.keep then set(e, "under reserve", C.orange) else set(e, "ok", C.lime) end
+    elseif not can[e.key] then set(e, "no pattern in the ME", C.red)
+    elseif crafting[e.key] then
+      if not s.running or have > (s.ranHave or 0) then s.running, s.ranAt = true, now end
+      s.ranHave = have
+      if now - s.ranAt > CFG.stuck then
+        set(e, "STUCK " .. math.floor((now - s.ranAt) / 60) .. " min, check its machine", C.red)
+        if not s.stuckLogged then s.stuckLogged = true; log(e.label .. ": stuck") end
+      else set(e, "crafting " .. compact(crafting[e.key]), C.yellow) end
+    else
+      if s.running then s.running, s.stuckLogged, s.part = nil, nil, s.part and s.part * 2 or nil end
+      if s.jobId then
+        if now - s.asked0 > CFG.calcWait then setback(e, "the ME didn't answer", false)
+        else set(e, "planning...", C.lightGray) end
+      elseif have >= e.keep then set(e, "ok", C.lime); s.part, s.wait, s.tryAfter = nil, nil, nil
+      elseif not isLow(e, have) and not s.refill then set(e, "ok", C.lime)
+      elseif now < (s.tryAfter or 0) or now - (e.touched or -1e9) < CFG.editWait then
+        if now >= (s.tryAfter or 0) then set(e, "in a moment", C.lightGray) end
+      else want[#want + 1] = e end
+      s.refill = have < e.keep and (s.refill or isLow(e, have)) or nil   -- once started, fill it right up
+    end
+  end
+  table.sort(want, function(a, b)          -- emptiest first
+    local fa, fb = haveOf(a) / a.keep, haveOf(b) / b.keep
+    if fa ~= fb then return fa < fb end
+    return a.key < b.key
+  end)
+  for _, e in ipairs(want) do
+    local s = st(e)
+    if now - started < CFG.startWait then set(e, "starting up", C.lightGray)
+    elseif #cpus == 0 then set(e, "no crafting CPU", C.red)
+    elseif room <= 0 then set(e, "waiting for a CPU", C.lightGray)
+    else
+      s.asked = math.min(e.keep - haveOf(e), CFG.maxJob, s.part or math.huge)
+      local job, why = ask("craftItem", { name = e.name, nbtHash = e.nbt or "", count = s.asked })
+      if type(job) == "table" and job.getId then
+        s.job, s.jobId, s.asked0 = job, job.getId(), now
+        room = room - 1
+        set(e, "planning...", C.lightGray)
+      else setback(e, tostring(why or "refused"):lower():gsub("_", " "), false) end
+    end
+  end
+end
+
+------------------------------------------------------------------------------------------ online updates
+-- the "versions" file there says what is newest; a file is only installed when it has that version and loads
+local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/"
+local function download(file)
+  if not http then return nil, "this server has web access turned off" end
+  local ok, h, why = pcall(http.get, WEB .. file .. "?t=" .. math.floor(os.epoch("utc") / 1000))
+  if not ok or not h then return nil, "can't reach GitHub (" .. tostring(ok and why or h) .. ")" end
+  local t = h.readAll(); h.close()
+  return t
+end
+local function newer(a, b)                -- is version a later than b? ("v1.12" and "1.12" are the same)
+  local x, y = {}, {}
+  for n in tostring(a):gmatch("%d+") do x[#x + 1] = tonumber(n) end
+  for n in tostring(b):gmatch("%d+") do y[#y + 1] = tonumber(n) end
+  for i = 1, math.max(#x, #y) do if (x[i] or 0) ~= (y[i] or 0) then return (x[i] or 0) > (y[i] or 0) end end
+  return false
+end
+local function newest(what)
+  local t, why = download("versions")
+  if not t then return nil, why end
+  return t:match(what .. " (%S+)")
+end
+local function install(what, path)        -- true, or nil and why not
+  local want, why = newest(what)
+  if not want then return nil, why or "no version listed" end
+  if not newer(want, VERSION) then return nil, "already the newest" end
+  local text
+  text, why = download(what .. ".lua")
+  if not text then return nil, why end
+  if text:match('local VERSION = "([^"]+)"') ~= want then return nil, "GitHub is still updating, try again in 5 minutes" end
+  if not (loadstring or load)(text, "@" .. what) then return nil, "the download is damaged" end
+  local ok, bad = pcall(function()
+    local h = assert(fs.open(path .. ".new", "w"), "can't write"); h.write(text); h.close()
+    assert(fs.getSize(path .. ".new") >= #text, "disk full")
+    if fs.exists(path) then fs.delete(path) end
+    fs.move(path .. ".new", path)
+  end)
+  if not ok then return nil, tostring(bad) end
+  return true
+end
+
+--------------------------------------------------------------------------------------- the screens
+local MODES = { { "home", " Home " }, { "stock", " Stock " }, { "add", " Add " }, { "trends", " Trends " },
+                { "seeds", " Seeds " } }
+
+local rowBg                               -- the background of the row being drawn
+local function put(m, x, y, text, fg, bg)
+  m.setCursorPos(x, y); m.setTextColor(fg or C.white); m.setBackgroundColor(bg or rowBg or C.black); m.write(text)
+end
+local function band(m, y, w, bg) put(m, 1, y, (" "):rep(w), C.white, bg) end
+local function stripe(m, i, y, w, tall)   -- every other row is lighter, so the eye can follow a line
+  rowBg = i % 2 == 0 and C.brown or nil
+  for d = 0, (tall or 1) - 1 do band(m, y + d, w) end
+end
+local function bar(m, x, y, w, f, col)
+  f = math.max(0, math.min(1, f))
+  local n = math.floor(f * w + 0.5)
+  put(m, x, y, (" "):rep(n), C.white, col); put(m, x + n, y, (" "):rep(w - n), C.white, C.gray)
+end
+local function button(m, hits, x, y, text, bg, action, e, fg)
+  put(m, x, y, text, fg or C.white, bg)
+  hits[#hits + 1] = { x1 = x, x2 = x + #text - 1, y = y, action = action, e = e }
+end
+local function counts()
+  local ok, craft, bad, low = 0, 0, 0, {}
+  for _, e in ipairs(LIST) do
+    local s = st(e)
+    if s.col == C.lime then ok = ok + 1 else
+      low[#low + 1] = e
+      if s.col == C.yellow then craft = craft + 1 elseif s.col == C.red or s.col == C.orange then bad = bad + 1 end
+    end
+  end
+  local function rank(e) local c = st(e).col; return c == C.red and 1 or c == C.orange and 2 or c == C.yellow and 3 or 4 end
+  table.sort(low, function(a, b) if rank(a) ~= rank(b) then return rank(a) < rank(b) end return a.label < b.label end)
+  return ok, craft, bad, low
+end
+
+local function rowsFor(mode)
+  local list = {}
+  if mode == "stock" then
+    for _, e in ipairs(LIST) do list[#list + 1] = e end
+  elseif mode == "trends" then
+    for key, it in pairs(all or {}) do
+      local r = rate(key)
+      if r and math.abs(r) >= 1 then list[#list + 1] = { key = key, label = it.label, count = it.count, rate = r } end
+    end
+    table.sort(list, function(a, b)
+      if math.abs(a.rate) ~= math.abs(b.rate) then return math.abs(a.rate) > math.abs(b.rate) end return a.key < b.key end)
+    return list
+  else
+    local find = ui.search:lower()
+    for key, it in pairs(mode == "addall" and all or mode == "add" and can or {}) do
+      if not byKey[key] and (find == "" or it.label:lower():find(find, 1, true) or it.name:find(find, 1, true)) then
+        list[#list + 1] = it
+      end
+    end
+  end
+  table.sort(list, function(a, b) if a.label ~= b.label then return a.label < b.label end return a.key < b.key end)
+  return list
+end
+
+local sized = {}      -- monitor name -> the size it has after its text size was set
+local function scale(m, name)
+  -- the biggest text that fits every control in the rows, or else that fits at all
+  for _, s in ipairs({ { 2, 80 }, { 1.5, 80 }, { 1, 80 }, { 1, 57 }, { 0.5, 0 } }) do
+    m.setTextScale(s[1])
+    local w, h = m.getSize()
+    sized[name] = w .. "x" .. h
+    if w >= s[2] and h >= 16 then return end
+  end
+end
+
+local function drawHome(m, w, h, hits)
+  local ok, craft, bad, low = counts()
+  local busy = 0
+  for _, c in ipairs(cpus) do if c.busy then busy = busy + 1 end end
+  local half = math.floor(w / 2)
+  local bw = half - 4
+  local function gauge(x, y, title, value, f, col)
+    put(m, x, y, title, C.lightGray); put(m, x + bw - #value, y, value, C.white); bar(m, x, y + 1, bw, f, col)
+  end
+  gauge(2, 4, "Stocked", ok .. " of " .. #LIST, #LIST > 0 and ok / #LIST or 0, bad > 0 and C.orange or C.lime)
+  gauge(half + 2, 4, "Crafting CPUs", #cpus > 0 and (busy .. " of " .. #cpus .. " busy") or "none", #cpus > 0 and busy / #cpus or 0, C.yellow)
+  if tonumber(info.max) and info.max > 0 then
+    local f = (info.used or 0) / info.max
+    gauge(2, 7, "Storage", math.floor(f * 100) .. "% full", f, f > 0.9 and C.red or f > 0.75 and C.orange or C.cyan)
+  else gauge(2, 7, "Storage", "no cells read", 0, C.cyan) end
+  local pf = (tonumber(info.powerMax) or 0) > 0 and (info.power or 0) / info.powerMax or 0
+  gauge(half + 2, 7, "ME power", info.draw and (compact(info.draw) .. " AE/t") or "?", pf, pf < 0.2 and C.red or C.lime)
+  -- left: what needs attention; right: what the CPUs are making
+  local top = 10
+  band(m, top, w, C.gray)
+  put(m, 2, top, "NOT STOCKED YET", C.white, C.gray); put(m, half + 2, top, "CRAFTING NOW", C.white, C.gray)
+  local rows = h - top
+  if #LIST == 0 then put(m, 2, top + 1, "List is empty: tap Add", C.yellow)
+  elseif #low == 0 then put(m, 2, top + 1, "Everything is stocked", C.lime) end
+  local each = math.floor(rows / 2)
+  for i = 1, math.min(#low, each) do
+    local e, y = low[i], top + i * 2 - 1
+    if i == each and #low > each then put(m, 2, y, "and " .. (#low - each + 1) .. " more on the Stock page", C.lightGray); break end
+    local n = compact(haveOf(e) or 0) .. "/" .. compact(e.keep)
+    put(m, 2, y, fit(e.label, bw - #n - 1)); put(m, 2 + bw - #n, y, n, C.lightBlue)
+    put(m, 3, y + 1, fit(st(e).text or "", bw - 1), st(e).col or C.lightGray)
+    for d = 0, 1 do hits[#hits + 1] = { x1 = 1, x2 = half, y = y + d, action = "name", e = e } end
+  end
+  local y = top + 1
+  for _, c in ipairs(cpus) do
+    if c.key and y <= h then
+      local n = compact(c.n)
+      put(m, half + 2, y, fit(c.label, bw - #n - 1)); put(m, half + 2 + bw - #n, y, n, C.yellow); y = y + 1
+    end
+  end
+  if y == top + 1 then put(m, half + 2, y, "Nothing", C.lightGray) end
+end
+
+-- a filled graph drawn with the 2x3 dots inside each character
+local function plot(m, x, y, w, h, vals, lo, hi, col)
+  local W, H = w * 2, h * 3
+  local top = {}
+  for i = 1, W do
+    local pos = 1 + (i - 1) / (W - 1) * (#vals - 1)
+    local a = math.floor(pos)
+    local v = vals[a] + ((vals[a + 1] or vals[a]) - vals[a]) * (pos - a)
+    top[i] = hi > lo and math.max(1, math.floor((v - lo) / (hi - lo) * (H - 1) + 1.5)) or math.ceil(H / 2)
+  end
+  for cy = 0, h - 1 do
+    m.setCursorPos(x, y + cy)
+    for cx = 0, w - 1 do
+      local bits, val = {}, 0
+      for d = 0, 5 do bits[d] = top[cx * 2 + d % 2 + 1] >= H - (cy * 3 + math.floor(d / 2)) end
+      local flip = bits[5]
+      for d = 0, 4 do if bits[d] ~= flip then val = val + 2 ^ d end end
+      m.setTextColor(flip and C.black or col); m.setBackgroundColor(flip and col or C.black)
+      m.write(string.char(128 + val))
+    end
+  end
+end
+
+local QUICK = { 64, 256, 1024, 4096, 16384, 65536 }
+local drawSeeds, drawAll
+local update = {}                         -- newer versions found on GitHub, and what was tapped
+local function drawItem(m, name, hits, w, h)
+  local key = ui.item[name]
+  local e = byKey[key]
+  local it = can[key] or all and all[key] or e
+  button(m, hits, 2, 3, " < Back ", C.gray, "back")
+  if not it then put(m, 2, 5, "This item is not in the ME any more.", C.yellow); return end
+  put(m, 12, 3, fit(it.label, w - 13 - (e and 10 or 0)), C.yellow)
+  if e then
+    local sure = ui.confirm == e and os.clock() - ui.confirmAt < 5
+    button(m, hits, w - 9, 3, sure and " Sure?  " or " Remove ", sure and C.orange or C.red, "remove", e)
+  end
+  local have, r = (can[key] or all and all[key] or {}).count or 0, rate(key)
+  put(m, 2, 5, "In the ME", C.lightGray); put(m, 13, 5, commas(have), C.lightBlue)
+  put(m, 2, 6, "Per hour", C.lightGray)
+  put(m, 13, 6, r and ((r > 0 and "+" or r < 0 and "-" or "") .. commas(math.abs(r))) or "measuring...", r and (r > 0 and C.lime or r < 0 and C.red) or C.lightGray)
+  local half = math.floor(w / 2) + 1
+  if e then
+    button(m, hits, half, 5, e.how == "reserve" and "Reserve" or " Craft ", e.how == "reserve" and C.purple or C.blue, "how", e); put(m, half + 9, 5, "keep " .. commas(e.keep), C.white)
+    put(m, half, 6, "Status", C.lightGray); put(m, half + 9, 6, fit(st(e).text or "not checked yet", w - half - 9), st(e).col or C.lightGray)
+    local x = 2
+    button(m, hits, x, 8, " - ", C.gray, "less", e); button(m, hits, x + 4, 8, " + ", C.gray, "more", e)
+    x = x + 9
+    for _, q in ipairs(QUICK) do
+      local t = " " .. (q >= 1024 and (q / 1024 .. "k") or q) .. " "
+      if x + #t < w then button(m, hits, x, 8, t, e.keep == q and C.green or C.blue, "keep", { row = e, n = q }); x = x + #t + 1 end
+    end
+  else button(m, hits, half, 5, can[key] and " Keep this stocked " or " Reserve this ", C.green, "pick", it) end
+  local vals = {}
+  for _, p in ipairs(hist[key] or {}) do vals[#vals + 1] = p[2] end
+  local gy, gh = 11, h - 12
+  if #vals < 2 then put(m, 2, gy, "The graph starts after about a minute.", C.lightGray); return end
+  local lo, hi = math.huge, -math.huge
+  for _, v in ipairs(vals) do lo, hi = math.min(lo, v), math.max(hi, v) end
+  put(m, 2, 10, "high " .. commas(hi), C.lightGray)
+  plot(m, 2, gy, w - 2, gh, vals, lo, hi, r and r < 0 and C.orange or C.lime)
+  local mins = math.floor((hist[key][#vals][1] - hist[key][1][1]) / 60 + 0.5)
+  put(m, 2, h, "low " .. commas(lo), C.lightGray)
+  local t = "last " .. mins .. " min"
+  put(m, w - #t, h, t, C.lightGray)
+end
+
+------------------------------------------------------------------------------- the seed maker's page
+local PROTO = "seedmaker"
+local TIER = { C.yellow, C.lime, C.orange, C.lightBlue, C.red, C.purple, C.cyan }
+local seeds = { heardAt = -1e9, send = {}, pick = {}, amount = {}, group = {} }   -- list, n, state come from the altar
+local function seedsUp() return seeds.list and os.clock() - seeds.heardAt < 30 end
+local lastSeq = 0
+local function seedCmd(t)
+  lastSeq = math.max(lastSeq + 1, os.epoch("utc")); t.type, t.seq, t.till = "cmd", lastSeq, os.clock() + 20
+  seeds.send[#seeds.send + 1] = t
+  if seeds.id and #seeds.send == 1 then rednet.send(seeds.id, t, PROTO) end
+end
+local function seedMail(from, m)          -- true when the screens should be drawn again
+  if type(m) ~= "table" or seeds.id and from ~= seeds.id then return false end
+  if m.type == "list" and type(m.seeds) == "table" then
+    if not seeds.id then seeds.id = from; save(SEED_FILE, { id = from }); log("linked to the seed maker, computer " .. from) end
+    seeds.list = m.seeds
+  elseif not seeds.id then return false
+  elseif m.type == "stock" and type(m.n) == "table" then seeds.n = m.n
+  elseif m.type == "state" and type(m.queue) == "table" then
+    seeds.state = m
+    while seeds.send[1] and seeds.send[1].seq <= (tonumber(m.ack) or 0) do table.remove(seeds.send, 1) end
+    if seeds.send[1] then rednet.send(seeds.id, seeds.send[1], PROTO) end
+  else return false end
+  seeds.heardAt = os.clock()
+  for _, mode in pairs(ui.mode) do if mode == "seeds" or mode == "seedqueue" then return true end end
+  return false
+end
+-- looks for new versions, and installs them when UPDATE is tapped: the seed maker first, then this one
+local function lookForUpdates(tell)
+  local t, why = download("versions")
+  if not t then if tell then say("No update: " .. why) end return end
+  local mine, its = t:match("stockkeep (%S+)"), t:match("seedmaker (%S+)")
+  local theirs = seedsUp() and seeds.state and seeds.state.version
+  update.stockkeep = mine and newer(mine, VERSION) and mine or nil
+  update.seedmaker = its and theirs and newer(its, theirs) and its or nil
+  if tell then say((update.stockkeep or update.seedmaker) and "New version found: tap UPDATE." or "This is the newest version.") end
+end
+local function runUpdate()
+  lookForUpdates(true)
+  if update.seedmaker then
+    say("Updating the seed maker..."); drawAll()
+    seedCmd({ what = "update" })
+    local t = os.clock()
+    repeat
+      sleep(1)
+      local s = seeds.state or {}
+      if s.version == update.seedmaker then update.seedmaker = nil
+      elseif s.oops and #seeds.send == 0 and os.clock() - t > 3 then say("Seed maker: " .. s.oops); log("seed maker update: " .. s.oops); drawAll(); sleep(4); break end
+    until not update.seedmaker or os.clock() - t > 60
+    if not update.seedmaker then log("seed maker updated") end
+  end
+  if update.stockkeep then
+    say("Updating stockkeep, back in a moment..."); drawAll()
+    local ok, why = install("stockkeep", shell and shell.getRunningProgram() or "stockkeep.lua")
+    if ok then log("updated from " .. VERSION); os.reboot() end
+    say("Not updated: " .. tostring(why)); log("not updated: " .. tostring(why))
+  elseif not update.seedmaker then say("Everything is up to date.") end
+end
+local function updater()
+  local at = os.clock() + 20
+  while true do
+    if update.ask == "update" then update.ask = nil; runUpdate(); drawAll()
+    elseif update.ask then update.ask = nil; lookForUpdates(true); drawAll()
+    elseif os.clock() >= at then at = os.clock() + 1800
+      local had = update.stockkeep or update.seedmaker
+      lookForUpdates(); if had ~= (update.stockkeep or update.seedmaker) then drawAll() end end
+    sleep(0.5)
+  end
+end
+local function openModems()
+  for _, n in ipairs(peripheral.getNames()) do if peripheral.hasType(n, "modem") then seeds.modem = true; if not rednet.isOpen(n) then rednet.open(n) end end end
+end
+local function seedRadio()
+  openModems()
+  while true do
+    if not seeds.id then rednet.broadcast({ type = "hello" }, PROTO)
+    elseif not seedsUp() then rednet.send(seeds.id, { type = "hello" }, PROTO) end
+    local c = seeds.send[1]
+    if c and os.clock() > c.till then seeds.send = {}; say("The seed maker didn't answer. Is it on and in range?")
+    elseif c and seeds.id then rednet.send(seeds.id, c, PROTO) end
+    sleep(2)
+  end
+end
+local GROUPS = { "Materials", "Mob drops", "Other" }
+local function seedRows(group)
+  local a, b, find = {}, {}, ui.search:lower()
+  for i, s in ipairs(seeds.list) do
+    local p = s[2]:lower():find(find, 1, true)
+    if (find == "" or p) and (group == 0 or (s[7] or 1) == group) then local l = (find == "" or p == 1) and a or b; if s[2]:lower() == find then table.insert(l, 1, i) else l[#l + 1] = i end end
+  end
+  for _, i in ipairs(b) do a[#a + 1] = i end
+  return a
+end
+-- cut into columns: a heading on top of each one and wherever the next group starts
+local function seedPages(list, rows)
+  local pages, page, last = { {} }, nil, nil
+  page = pages[1]
+  for _, at in ipairs(list) do
+    local g = seeds.list[at][7] or 1
+    if #page >= rows or #page > 0 and g ~= last and #page + 2 > rows then page, last = {}, nil; pages[#pages + 1] = page end
+    if g ~= last then page[#page + 1] = GROUPS[g]; last = g end
+    page[#page + 1] = at
+  end
+  return pages
+end
+function drawSeeds(m, name, w, h, hits, mode)
+  if not seedsUp() then
+    put(m, 2, 4, "No seed maker found yet.", C.yellow)
+    for i, t in ipairs({ seeds.modem and "Its computer at the altar must be on," or "This computer needs a wireless modem.",
+      "with a wireless modem, in a loaded chunk", "and within about 64 blocks.",
+      "New stockkeep computer? Press Unlink on its Queue page." }) do put(m, 2, 5 + i, fit(t, w - 2), C.lightGray) end
+    if seeds.id then button(m, hits, 2, 12, " Look for another one ", C.gray, "seedforget") end
+    return
+  end
+  local state = seeds.state or { queue = {}, status = "" }
+  local todo = #seeds.send > 0 and "+" or ""
+  local left = 0
+  for _, o in ipairs(state.queue) do left = left + math.max(0, o[4] - o[3]) end
+  if not (ui.message and os.clock() - ui.messageAt < 12) then put(m, 2, 2, fit(state.status, w - 2), state.bad and C.red or C.lightGray) end
+  local pick = mode == "seeds" and seeds.pick[name]
+  local s = pick and seeds.list[pick]
+  if s then
+    local n = seeds.amount[name] or 16
+    button(m, hits, 2, 3, " < Back ", C.gray, "seedback"); put(m, 12, 3, fit(s[2] .. " Seeds", w - 13), TIER[s[3]])
+    local v = seeds.n and seeds.n[pick]
+    local lacks, crafts = false, false
+    for k, each in ipairs(s[6] and { 4, 4, 1 } or { 8, 1 }) do
+      local t, col = "...", C.lightGray
+      if v then
+        local have, makes = v[k * 2 + 1], v[k * 2 + 2]
+        local more = each * n - have
+        if more <= 0 then t, col = "have " .. compact(have), C.lime
+        elseif makes then t, col, crafts = "ME crafts " .. commas(more), C.yellow, true
+        else t, col, lacks = "MISSING " .. commas(more), C.red, true end
+      end
+      put(m, 2, 4 + k, fit(commas(each * n) .. " x " .. s[3 + k], w - #t - 3)); put(m, w - #t, 4 + k, t, col)
+    end
+    local t, col = "Ready: everything is in the ME.", C.lime
+    if not v then t, col = "Looking in the ME...", C.lightGray
+    elseif lacks then t, col = "Not enough: " .. commas(v[1]) .. " of " .. commas(n) .. " possible now.", C.red
+    elseif crafts then t, col = "OK if the ME can craft the yellow.", C.yellow end
+    put(m, 2, 8, fit(t, w - 2), col)
+    put(m, 2, 10, "How many?", C.lightGray); put(m, 13, 10, commas(n), C.yellow)
+    local x = 2
+    for _, d in ipairs({ -16, -4, -1, 1, 4, 16 }) do local t = " " .. (d > 0 and "+" or "") .. d .. " "; button(m, hits, x, 12, t, C.gray, "seedamount", n + d); x = x + #t + 1 end
+    x = 2
+    for _, d in ipairs({ 4, 16, 17, 24, 32, 64 }) do local t = " " .. d .. " "; button(m, hits, x, 14, t, d == n and C.green or C.blue, "seedamount", d); x = x + #t + 1 end
+    button(m, hits, 2, 16, "   Make " .. commas(n) .. "   ", C.lime, "seedmake", pick, C.black)
+    if h >= 18 then put(m, 2, 18, fit("Items your seed queue needs are not counted.", w - 2), C.gray) end
+    return
+  end
+  band(m, 3, w, C.gray)
+  local list, group = state.queue, seeds.group[name] or 0
+  local rows, cut = math.floor((h - 4) / 2), nil
+  if mode == "seeds" then rows = h - 4; list = seedRows(group); cut = seedPages(list, rows) end
+  local across = math.max(1, math.min(3, math.floor(w / 37)))   -- lists side by side on a wide screen
+  local wide = math.floor(w / across)
+  local pages = cut and math.ceil(#cut / across) or math.max(1, math.ceil(#list / rows))
+  local page = math.max(1, math.min(ui.page[name] or 1, pages))
+  ui.page[name], ui.rows[name] = page, rows
+  local from = (page - 1) * rows
+  if mode == "seeds" then
+    local x = 1
+    for g = 0, 3 do local t = " " .. (GROUPS[g] or "All") .. " "; button(m, hits, x, 3, t, g == group and C.green or C.gray, "seedgroup", g); x = x + #t end
+    if #list == 0 then put(m, 2, 5, "Nothing matches the search.", C.yellow) end
+    for col = 1, across do
+      local x0, cw = (col - 1) * wide + 1, col < across and wide - 1 or w - (across - 1) * wide
+      local c1 = math.min(cw - 14, 27); local c2 = math.min(cw - 5, c1 + 10)
+      for i, at in ipairs(cut[(page - 1) * across + col] or {}) do
+        local y = 3 + i
+        if type(at) == "string" then
+          rowBg = C.blue; put(m, x0, y, (" "):rep(cw))
+          put(m, x0 + 1, y, at:upper(), C.yellow); put(m, x0 + c1, y, "CAN MAKE"); put(m, x0 + c2, y, "HAVE")
+        else
+          local v = seeds.n and seeds.n[at]
+          rowBg = i % 2 == 0 and C.brown or nil; put(m, x0, y, (" "):rep(cw))
+          put(m, x0 + 1, y, fit(seeds.list[at][2], c1 - 2), TIER[seeds.list[at][3]])
+          put(m, x0 + c1, y, v and compact(v[1]) or "-", v and v[1] > 0 and C.lime or C.gray); put(m, x0 + c2, y, v and compact(v[2]) or "-", v and v[2] > 0 and C.lightBlue or C.gray)
+          hits[#hits + 1] = { x1 = x0, x2 = x0 + cw - 1, y = y, action = "seedpick", e = at }
+        end
+      end
+    end
+  else
+    put(m, 2, 3, "SEED QUEUE", C.white, C.gray)
+    if #list == 0 then put(m, 2, 5, "Nothing queued.", C.lightGray) end
+    for i = 1, math.min(rows, #list - from) do
+      local o, y = list[from + i], 2 + i * 2
+      local t = commas(o[3]) .. "/" .. commas(o[4])
+      stripe(m, i, y, w, 2)
+      put(m, 2, y, fit(o[2] .. " Seeds", w - #t - 8), TIER[o[7]]); put(m, w - 4 - #t, y, t, o[3] >= o[4] and C.lime or C.white)
+      button(m, hits, w - 3, y, " x ", C.red, "seedcmd", { what = "remove", uid = o[1] })
+      put(m, 3, y + 1, fit(o[5], w - 4), o[3] >= o[4] and C.lime or o[6] and C.orange or C.lightGray)
+    end
+  end
+  rowBg = nil
+  button(m, hits, 2, h, " < ", C.gray, "prev"); put(m, 6, h, page .. "/" .. pages); button(m, hits, 12, h, " > ", C.gray, "next")
+  if mode == "seeds" then
+    button(m, hits, 16, h, " Queue " .. commas(left) .. todo .. " ", C.green, "seedqueue")
+    if w > 48 then put(m, 32, h, fit(ui.search ~= "" and "Search: " .. ui.search or "Type to search", w - 32), C.lightGray) end
+  else
+    button(m, hits, 16, h, " All seeds ", C.green, "seeds")
+    button(m, hits, 28, h, " Clear ", C.gray, "seedcmd", { what = "clear" })
+    if w >= 45 then button(m, hits, 36, h, state.paused and " Resume " or " Pause ", state.paused and C.lime or C.yellow, "seedcmd", { what = "pause", on = not state.paused }, C.black) end
+  end
+end
+
+local function draw(name, m)
+  local w, h = m.getSize()
+  local hits = {}
+  ui.hits[name] = hits
+  local mode = ui.mode[name] or "home"
+  rowBg = nil
+  m.setPaletteColor(C.brown, 0x2C2C36)     -- the lighter rows
+  m.setBackgroundColor(C.black); m.clear()
+  band(m, 1, w, C.blue)
+  local x = 1
+  if w >= 52 then put(m, 2, 1, "STOCKKEEP", C.yellow, C.blue); x = 13 end
+  for _, t in ipairs(MODES) do
+    local on = t[1] == mode or (t[1] == "add" and mode == "addall") or (t[1] == "seeds" and mode == "seedqueue")
+    button(m, hits, x, 1, t[2], on and C.white or C.gray, t[1], nil, on and C.black or C.white)
+    x = x + #t[2] + (w >= 42 and 1 or 0)
+  end
+  local fresh = update.stockkeep or update.seedmaker
+  if w - 8 > x then
+    if fresh then button(m, hits, w - 8, 1, " UPDATE ", C.lime, "update", nil, C.black)
+    else button(m, hits, w - #VERSION, 1, VERSION, C.blue, "lookup", nil, C.lightBlue) end
+  end
+  -- line 2: trouble first, then the last thing you did, then a hint
+  if not bridge then put(m, 2, 2, fit("No ME Bridge found: touch it to the computer or use wired modems", w - 2), C.red)
+  elseif not online then put(m, 2, 2, fit("The ME Bridge is offline: it needs a channel and power", w - 2), C.red)
+  elseif ui.message and os.clock() - ui.messageAt < 12 then put(m, 2, 2, fit(ui.message, w - 2), C.yellow) end
+  if w - 8 <= x then                       -- no room at the top of a narrow monitor
+    if fresh then button(m, hits, w - 8, 2, " UPDATE ", C.lime, "update", nil, C.black)
+    elseif mode == "home" and not (ui.message and os.clock() - ui.messageAt < 12) then button(m, hits, w - #VERSION, 2, VERSION, C.black, "lookup", nil, C.lightBlue) end
+  end
+  if mode == "item" then return drawItem(m, name, hits, w, h) end
+  if mode == "home" then return drawHome(m, w, h, hits) end
+  if mode == "seeds" or mode == "seedqueue" then return drawSeeds(m, name, w, h, hits, mode) end
+
+  local list, rows = rowsFor(mode), h - 4
+  local pages = math.max(1, math.ceil(#list / rows))
+  local page = math.max(1, math.min(ui.page[name] or 1, pages))
+  ui.page[name], ui.rows[name] = page, rows
+  band(m, 3, w, C.gray)
+  local from = (page - 1) * rows
+  if mode == "stock" then
+    -- wide monitors get every control in the row; on others tap a row to change it on its own page
+    local wide = w >= 80
+    local sw = math.max(12, math.floor(w * (wide and 0.28 or 0.36)))
+    local cBtn = w - sw - (wide and 12 or 0)
+    local cHave = cBtn - 15
+    local nw = cHave - (wide and 10 or 1)
+    put(m, 2, 3, (wide or nw < 22) and "ITEM" or "ITEM (tap to change)", C.white, C.gray)
+    if wide then put(m, cHave - 9, 3, "HOW", C.white, C.gray) end
+    put(m, cHave, 3, "HAVE / KEEP", C.white, C.gray); put(m, w - sw + 1, 3, "STATUS", C.white, C.gray)
+    if #list == 0 then put(m, 2, 5, fit("Your list is empty. Tap Add at the top and pick items.", w - 2), C.yellow) end
+    for i = 1, math.min(rows, #list - from) do
+      local e, y = list[from + i], 3 + i
+      local s = st(e)
+      stripe(m, i, y, w)
+      put(m, 2, y, fit(e.label, nw - 2))
+      hits[#hits + 1] = { x1 = 1, x2 = w, y = y, action = "name", e = e }
+      put(m, cHave, y, fit(compact(haveOf(e) or 0) .. " / " .. compact(e.keep), 14), C.lightBlue)
+      put(m, w - sw + 1, y, fit(s.text or "", sw - 1), s.col or C.lightGray)
+      if wide then
+        button(m, hits, cHave - 9, y, e.how == "reserve" and "reserve" or " craft ", e.how == "reserve" and C.purple or C.blue, "how", e)
+        button(m, hits, cBtn, y, " - ", C.gray, "less", e)
+        button(m, hits, cBtn + 4, y, " + ", C.gray, "more", e)
+        local sure = ui.confirm == e and os.clock() - ui.confirmAt < 5
+        button(m, hits, cBtn + 8, y, sure and " ? " or " x ", sure and C.orange or C.red, "remove", e)
+      end
+    end
+  elseif mode == "trends" then
+    local c1 = math.min(w - 27, 42)
+    put(m, 2, 3, "ITEM", C.white, C.gray); put(m, c1, 3, "HAVE", C.white, C.gray); put(m, c1 + 14, 3, "PER HOUR", C.white, C.gray)
+    if #list == 0 then put(m, 2, 5, fit("Measuring... changes show after about 2 minutes.", w - 2), C.yellow) end
+    for i = 1, math.min(rows, #list - from) do
+      local t, y = list[from + i], 3 + i
+      stripe(m, i, y, w)
+      put(m, 2, y, fit(t.label, c1 - 3)); put(m, c1, y, compact(t.count), C.lightBlue)
+      put(m, c1 + 14, y, (t.rate > 0 and "+" or "-") .. compact(math.floor(math.abs(t.rate) + 0.5)), t.rate > 0 and C.lime or C.red)
+      hits[#hits + 1] = { x1 = 1, x2 = w, y = y, action = "name", e = t }
+    end
+  else
+    local c1 = math.min(w - 10, 46)
+    put(m, 2, 3, fit("TAP AN ITEM TO KEEP IT STOCKED", c1 - 3), C.white, C.gray); put(m, c1, 3, "HAVE", C.white, C.gray)
+    if #list == 0 then
+      put(m, 2, 5, fit(ui.search ~= "" and "Nothing matches the search." or mode == "addall" and "Counting the ME..." or "No patterns found that aren't on your list.", w - 2), C.yellow)
+    end
+    for i = 1, math.min(rows, #list - from) do
+      local it, y = list[from + i], 3 + i
+      stripe(m, i, y, w)
+      put(m, 2, y, "+", C.lime); put(m, 4, y, fit(it.label, c1 - 6), C.white)
+      put(m, c1, y, compact(it.count), C.lightBlue)
+      hits[#hits + 1] = { x1 = 1, x2 = w, y = y, action = "pick", e = it }
+    end
+  end
+  rowBg = nil
+  -- bottom line: pages, and what the Add page lists
+  button(m, hits, 2, h, "  <  ", C.gray, "prev")
+  put(m, 8, h, page .. "/" .. pages)
+  button(m, hits, 15, h, "  >  ", C.gray, "next")
+  if mode == "add" or mode == "addall" then
+    button(m, hits, 22, h, mode == "add" and " Craftable " or " All items ", C.green, "which")
+    put(m, 35, h, fit(ui.search ~= "" and ("Search: " .. ui.search) or w < 66 and "Type to search" or "Type on the computer to search", w - 35), C.lightGray)
+  end
+end
+
+local function drawTerm()
+  local w, h = term.getSize()
+  local ok, craft, bad, low = counts()
+  term.setCursorBlink(false)
+  term.setBackgroundColor(C.black); term.clear()
+  band(term, 1, w, C.blue); put(term, 2, 1, "STOCKKEEP " .. VERSION, C.yellow, C.blue)
+  if not bridge then put(term, 2, 3, "No ME Bridge found.", C.red); put(term, 2, 4, "Touch it to this computer or use wired modems.")
+  elseif not online then put(term, 2, 3, "The ME Bridge is offline.", C.red); put(term, 2, 4, "It needs a channel and power.")
+  else
+    put(term, 2, 3, ok .. " of " .. #LIST .. " stocked, " .. craft .. " crafting" .. (bad > 0 and (", " .. bad .. " with a problem") or ""), bad > 0 and C.orange or C.lime)
+    for i = 1, math.min(#low, h - 7) do
+      put(term, 2, 4 + i, fit(low[i].label, math.floor(w / 2) - 2)); put(term, math.floor(w / 2) + 1, 4 + i, fit(st(low[i]).text or "", math.floor(w / 2)), st(low[i]).col)
+    end
+  end
+  put(term, 2, h - 1, "Search Add and Seeds: " .. ui.search .. "_", C.white)
+  put(term, 2, h, fit(peripheral.find("monitor") and "Type to search. Hold Ctrl+T to stop." or "Attach an Advanced Monitor for the dashboard.", w - 2), C.lightGray)
+end
+
+function drawAll()
+  pcall(drawTerm)
+  for _, name in ipairs(peripheral.getNames()) do
+    if peripheral.hasType(name, "monitor") then
+      local m = peripheral.wrap(name)
+      local ok, err = pcall(function()
+        if not m.isColor() then return end
+        if not sized[name] then scale(m, name) end
+        draw(name, m)
+      end)
+      if not ok and err ~= ui.lastError then ui.lastError = err; log("screen error: " .. tostring(err)) end
+    end
+  end
+end
+
+local function step(n, dir)
+  if dir > 0 then for _, v in ipairs(LADDER) do if v > n then return v end end return n end
+  for i = #LADDER, 1, -1 do if LADDER[i] < n then return LADDER[i] end end
+  return n
+end
+
+local function touch(name, x, y)
+  for i = #(ui.hits[name] or {}), 1, -1 do
+    local hit = ui.hits[name][i]
+    if y == hit.y and x >= hit.x1 and x <= hit.x2 then
+      local a, e = hit.action, hit.e
+      local sure = ui.confirm == e and os.clock() - ui.confirmAt < 5
+      ui.confirm = nil
+      if a == "home" or a == "stock" or a == "add" or a == "trends" or a == "seeds" or a == "seedqueue" then
+        ui.mode[name], ui.page[name], seeds.pick[name] = a, 1, nil; save(UI_FILE, ui.mode)
+        if a == "trends" and needAll() and not all then say("Counting the ME, this takes a moment.") end
+      elseif a == "which" then
+        ui.mode[name], ui.page[name] = ui.mode[name] == "add" and "addall" or "add", 1; save(UI_FILE, ui.mode)
+      elseif a == "prev" then ui.page[name] = math.max(1, (ui.page[name] or 1) - 1)
+      elseif a == "next" then ui.page[name] = (ui.page[name] or 1) + 1
+      elseif a == "pick" then
+        if byKey[e.key] then return true end
+        local craft = can[e.key] ~= nil
+        local row = { key = e.key, name = e.name, nbt = e.nbt, label = e.label, how = craft and "craft" or "reserve",
+                      keep = e.max == 1 and 1 or 64, touched = os.clock() }
+        LIST[#LIST + 1] = row; reindex(); saveList()
+        say(e.label .. (craft and " added: keeping " or " reserved: crafts leave at least ") .. row.keep .. ". Change it on the Stock page.")
+        log("added " .. e.label .. " (" .. row.how .. " " .. row.keep .. ")")
+      elseif a == "name" then
+        ui.back[name], ui.item[name], ui.mode[name] = ui.mode[name] or "home", e.key, "item"
+      elseif a == "seedpick" then seeds.pick[name], seeds.amount[name] = e, 16; seedCmd({ what = "look" })
+      elseif a == "update" or a == "lookup" then update.ask = a; say(a == "update" and "Updating..." or "Looking for a new version...")
+      elseif a == "seedgroup" then seeds.group[name], ui.page[name] = e, 1
+      elseif a == "seedback" then seeds.pick[name] = nil
+      elseif a == "seedamount" then seeds.amount[name] = math.max(1, math.min(9999, e))
+      elseif a == "seedmake" then
+        seedCmd({ what = "add", id = seeds.list[e][1], n = seeds.amount[name] or 16 })
+        say(commas(seeds.amount[name] or 16) .. " " .. seeds.list[e][2] .. " Seeds ordered."); seeds.pick[name] = nil
+        ui.mode[name], ui.page[name] = "seedqueue", 1
+      elseif a == "seedcmd" then seedCmd(e)
+      elseif a == "seedforget" then
+        seeds.id, seeds.list, seeds.n, seeds.state, seeds.send = nil, nil, nil, nil, {}
+        if fs.exists(SEED_FILE) then fs.delete(SEED_FILE) end
+      elseif a == "back" then ui.mode[name] = ui.back[name] or "home"
+      elseif a == "keep" then
+        e.row.keep, e.row.touched = e.n, os.clock(); st(e.row).tryAfter, st(e.row).wait = nil, nil; saveList()
+      elseif a == "less" or a == "more" then
+        e.keep, e.touched = step(e.keep, a == "more" and 1 or -1), os.clock()
+        st(e).tryAfter, st(e).wait = nil, nil; saveList()
+      elseif a == "how" then
+        if e.how == "reserve" and not can[e.key] then say(e.label .. " has no pattern, so it can only be a reserve.")
+        else
+          e.how, e.touched = e.how == "craft" and "reserve" or "craft", os.clock(); state[e.key] = nil; saveList()
+          say(e.label .. (e.how == "craft" and ": crafted up to its amount." or ": never crafted; other crafts leave this much alone."))
+        end
+      elseif a == "remove" then
+        if sure then
+          for j, r in ipairs(LIST) do if r == e then table.remove(LIST, j); break end end
+          state[e.key] = nil; reindex(); saveList(); say(e.label .. " removed."); log("removed " .. e.label)
+          if ui.mode[name] == "item" then ui.mode[name] = ui.back[name] or "stock" end
+        else ui.confirm, ui.confirmAt = e, os.clock(); say("Tap again to remove " .. e.label) end
+      end
+      return true
+    end
+  end
+end
+
+---------------------------------------------------------------------------------------------- main
+for _, e in ipairs(load(LIST_FILE)) do
+  if type(e) == "table" and e.name and tonumber(e.keep) then e.key, e.touched = keyOf(e), nil; LIST[#LIST + 1] = e end
+end
+reindex()
+ui.mode = load(UI_FILE)
+for n, m in pairs(ui.mode) do if m == "item" then ui.mode[n] = "home" end end
+seeds.id = tonumber(load(SEED_FILE).id)
+findBridge()
+-- start by itself after a restart (never replaces another program's startup)
+local me = shell and shell.getRunningProgram() or "stockkeep.lua"
+if not me:find("startup") and not fs.exists("startup.lua") and not fs.exists("startup") then
+  local h = fs.open("startup.lua", "w")
+  if h then h.write('shell.run("' .. me .. '")\n'); h.close() end
+end
+log("started " .. VERSION .. ", " .. #LIST .. " rows")
+
+-- Two tasks: the ME calls each wait a game tick, and taps must not wait with them.
+local wake = false
+local function worker()
+  while true do
+    if not bridge then findBridge() end
+    local ok, err = pcall(work)
+    if not ok then log("error: " .. tostring(err)); say("Error: " .. tostring(err)) end
+    drawAll()
+    local till = os.clock() + CFG.check
+    repeat sleep(0.5) until os.clock() >= till or wake
+    wake = false
+  end
+end
+local function screens()
+  while true do
+    local ev, a, b, c = os.pullEvent()
+    local redraw = true
+    if ev == "monitor_touch" then redraw = touch(a, b, c)
+      if redraw and (ui.mode[a] == "addall" or ui.mode[a] == "trends") and not all then wake = true end
+    elseif ev == "monitor_resize" then
+      -- (setting the text size sends this event too: only a real change counts)
+      local m = peripheral.wrap(a)
+      local w, h
+      if m then w, h = m.getSize() end
+      if w and sized[a] ~= w .. "x" .. h then sized[a] = nil else redraw = false end
+    elseif ev == "ae_crafting" then redraw = jobEvent(a, b, c)
+    elseif ev == "peripheral" or ev == "peripheral_detach" then sized[a] = nil; findBridge(); openModems()
+    elseif ev == "rednet_message" then redraw = c == PROTO and seedMail(a, b)
+    elseif ev == "char" then
+      ui.search = ui.search .. a; for n in pairs(ui.page) do ui.page[n] = 1 end
+    elseif ev == "key" and a == keys.backspace then ui.search = ui.search:sub(1, -2)
+    else redraw = false end
+    if redraw then drawAll() end
+  end
+end
+local ok, err = pcall(parallel.waitForAny, worker, screens, seedRadio, updater)
+term.setBackgroundColor(C.black); term.setTextColor(C.white); term.clear(); term.setCursorPos(1, 1)
+print("stockkeep stopped" .. ((ok or err == "Terminated") and "." or (": " .. tostring(err))))
+print("Type stockkeep to start it again.")
