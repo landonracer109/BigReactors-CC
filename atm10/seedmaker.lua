@@ -1,10 +1,10 @@
--- Seed Maker 1.6 : pick a Mystical Agriculture seed, pick how many, the computer runs the altar.
+-- Seed Maker 1.7 : pick a Mystical Agriculture seed, pick how many, the computer runs the altar.
 -- Needs: an ME Bridge, an Infusion Altar and its 8 Infusion Pedestals, all on this computer's wired
 -- network, and a redstone block touching the altar (it keeps the altar switched on).
 -- Everything comes out of the ME and the finished seeds go back into the ME.
 -- With a wireless modem on it, stockkeep's Seeds page shows and orders everything from far away.
 -- Save it as startup.lua so it starts by itself. A monitor is used too if there is one.
-local VERSION = "1.6"
+local VERSION = "1.7"
 local STATE = "seedmaker.db"
 
 -- every seed in the pack: essence tier, seed, what goes on the other four pedestals
@@ -298,17 +298,18 @@ local function hasType(name, t)
   for _, x in ipairs({ peripheral.getType(name) }) do if x == t then return true end end
   return false
 end
+local SIDE = { top = true, bottom = true, left = true, right = true, front = true, back = true }
 local function find()
   bridge, altar, peds = nil, nil, {}
-  local altars, seen = 0, {}
+  local altars, seen, touching = 0, {}, false
   for _, n in ipairs(peripheral.getNames()) do if not seen[n] then
     seen[n] = true
-    if hasType(n, "me_bridge") then bridge = bridge or n
+    if hasType(n, "me_bridge") then if SIDE[n] then touching = true else bridge = bridge or n end   -- one that only touches me can't reach the pedestals
     elseif hasType(n, ALTAR) then altar = altar or n; altars = altars + 1
     elseif hasType(n, PEDESTAL) then peds[#peds + 1] = n end
   end end
   table.sort(peds)
-  if not bridge then problem = "I can't find the ME Bridge"
+  if not bridge then problem = touching and "Put a wired modem on the ME Bridge, on this cable" or "I can't find the ME Bridge"
   elseif altars == 0 then problem = "I can't find the Infusion Altar"
   elseif altars > 1 then problem = "I see " .. altars .. " altars. Connect just one"
   elseif #peds ~= 8 then problem = "I see " .. #peds .. " of 8 pedestals"
@@ -617,6 +618,9 @@ local function supply(o, s, name, count, isMat)
   local nice = isMat and s.matName or label(name)
   local far = reach(everything(), isMat and s.tag and "#" .. s.tag or name, nice)
   local verdict, short = judge(far, count)
+  if have >= count then                     -- it is there, but it doesn't get here
+    o.note, o.bad, o.wait = "The ME Bridge can't move " .. nice .. " here", true, os.clock() + 5; dirty = true; return
+  end
   local ask4 = math.max(1, count - have)
   if verdict == "short" and far[3] > have then ask4 = math.min(ask4, far[3] - have) end   -- as many as there is stuff for
   local r, over = craft(name, ask4, isMat and s.tag)
