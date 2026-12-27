@@ -12,11 +12,11 @@
 -- turning every essence into its item) or "reserve" (never crafted; a craft that would
 -- take it below its amount is cancelled). Typing on the computer searches the Add page.
 -- UPDATE at the top right appears when GitHub has a newer version; it updates the seed maker too.
--- "Send to Claude" on the Home page saves what the ME holds, its patterns, CPUs, your list and the seed
+-- "Report" on the Home page saves what the ME holds, its patterns, CPUs, your list and the seed
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.17"
+local VERSION = "v1.18"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -498,7 +498,7 @@ local function drawHome(m, w, h, hits)
     end
   end
   if y == top + 1 then put(m, half + 2, y, "Nothing", C.lightGray) end
-  button(m, hits, w - 16, h, " Send to Claude ", C.purple, "send")
+  button(m, hits, w - 8, h, " Report ", C.purple, "send")
 end
 
 -- a filled graph drawn with the 2x3 dots inside each character
@@ -710,7 +710,7 @@ local function sendSetup()
   local ok, res, why, bad = pcall(http.post, { url = where .. name, method = "PUT",
     headers = { Authorization = "Bearer " .. key, Accept = "application/vnd.github+json", ["Content-Type"] = "application/json" },
     body = '{"message":"setup report","content":"' .. base64(text) .. '"}' })
-  if ok and res then res.close(); say("Sent to Claude: " .. n .. " kinds of item."); log("setup sent, " .. #text .. " bytes"); return end
+  if ok and res then res.close(); say("Report sent: " .. n .. " kinds of item."); log("setup sent, " .. #text .. " bytes"); return end
   local code = ok and bad and bad.getResponseCode()
   if ok and bad then bad.close() end
   why = WHY[code] or tostring(ok and why or res)
