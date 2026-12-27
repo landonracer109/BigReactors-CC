@@ -8,14 +8,15 @@
 --   Seeds   orders Mystical Agriculture seeds from the seed maker at the infusion altar (another
 --           computer): both need a wireless modem, or be on the same wired modems
 -- Tap an item's name on any page for its own page: a graph of the last hour and quick amounts.
--- A row is either "craft" (kept at its amount) or "reserve" (never crafted; a craft that would
+-- A row is "craft" (kept at its amount), "all" (crafted for as long as the ME has the stuff for it, like
+-- turning every essence into its item) or "reserve" (never crafted; a craft that would
 -- take it below its amount is cancelled). Typing on the computer searches the Add page.
 -- UPDATE at the top right appears when GitHub has a newer version; it updates the seed maker too.
 -- "Send to Claude" on the Home page saves what the ME holds, its patterns, CPUs, your list and the seed
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.16"
+local VERSION = "v1.17"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -28,6 +29,7 @@ local CFG = {
   retry     = 60,     -- seconds before a craft that lacked something is tried again (doubles, up to...)
   retryMax  = 600,
   calcWait  = 60,     -- seconds the ME may take to plan a craft
+  allWait   = 120,    -- seconds before an "all" row that ran out looks again
   stuck     = 600,    -- seconds a craft may run without a single new item before it is flagged
   window    = 3600,   -- seconds of history behind the per-hour numbers
   logKeep   = 200,
@@ -136,6 +138,7 @@ end
 local function hasReserve() for _, e in ipairs(LIST) do if e.how == "reserve" then return true end end end
 local function needAll()
   if hasReserve() then return true end
+  for _, e in ipairs(LIST) do if e.how == "all" then return true end end
   for _, e in ipairs(LIST) do if online and not can[e.key] then return true end end
   for _, m in pairs(ui.mode) do if m == "trends" or m == "addall" or m == "fields" then return true end end
 end
@@ -203,6 +206,16 @@ local function setback(e, text, smaller)
   if s.logged ~= text then s.logged = text; log(e.label .. ": " .. text) end
 end
 
+-- an "all" row asked for more than there is stuff for: work out how much would do, from what was short
+local function trim(e, fits)            -- (a rest too small for one craft waits until more comes in)
+  local s = st(e)
+  local n = math.min(math.floor(s.asked * fits), s.asked - 1)
+  s.jobId, s.job = nil, nil
+  if n >= 1 and not (s.part and s.asked <= 64) then s.part, s.tryAfter = n, os.clock(); s.text, s.col = "planning...", C.lightGray
+  else s.part, s.tryAfter = nil, os.clock() + CFG.allWait; s.text, s.col = "ok, all crafted", C.lime end
+end
+local function inME(key) local it = all and all[key] or can[key]; return it and it.count or 0 end
+
 local function first(list)
   local best
   for _, it in pairs(type(list) == "table" and list or {}) do
@@ -233,6 +246,7 @@ local function jobEvent(isError, id, what)
             if left < r.keep then
               ask("cancelCraftingTasks", { name = e.name, nbtHash = e.nbt or "" })
               s.running = nil
+              if e.how == "all" then trim(e, math.max(0, src.count - r.keep) / math.max(1, tonumber(it.count) or 1)); return true end
               setback(e, "would use reserved " .. r.label, true)
               return true
             end
@@ -240,11 +254,17 @@ local function jobEvent(isError, id, what)
           end
         end
         s.wait, s.logged = nil, nil
-        log("crafting " .. s.asked .. " " .. e.label)
+        if e.how ~= "all" then log("crafting " .. s.asked .. " " .. e.label) end
       elseif isError then
         if what == "MISSING_ITEMS" or what == "INCOMPLETE_PLAN" or what == "MISSING_INGREDIENT" then
           local ok, m = pcall(s.job.getMissingItems)
           local it = ok and first(m)
+          if e.how == "all" and it then
+            local fits = 1
+            for _, x in pairs(m) do if type(x) == "table" and x.name then
+              local c = clean(x); local have = inME(c.key); fits = math.min(fits, have / math.max(1, have + c.count)) end end
+            trim(e, fits); return true
+          end
           setback(e, it and ("needs " .. compact(it.count) .. " " .. it.label) or "ingredients missing", true)
         elseif what == "CPU_TOO_SMALL" then setback(e, "crafting CPU too small", true)
         elseif what:find("CPU") then
@@ -291,6 +311,8 @@ local function work()
       if s.jobId then
         if now - s.asked0 > CFG.calcWait then setback(e, "the ME didn't answer", false)
         else set(e, "planning...", C.lightGray) end
+      elseif e.how == "all" then
+        if now >= (s.tryAfter or 0) and now - (e.touched or -1e9) >= CFG.editWait then want[#want + 1] = e end
       elseif have >= e.keep then set(e, "ok", C.lime); s.part, s.wait, s.tryAfter = nil, nil, nil
       elseif not isLow(e, have) and not s.refill then set(e, "ok", C.lime)
       elseif now < (s.tryAfter or 0) or now - (e.touched or -1e9) < CFG.editWait then
@@ -299,7 +321,9 @@ local function work()
       s.refill = have < e.keep and (s.refill or isLow(e, have)) or nil   -- once started, fill it right up
     end
   end
-  table.sort(want, function(a, b)          -- emptiest first
+  table.sort(want, function(a, b)          -- emptiest first, "all" rows after everything else
+    if (a.how == "all") ~= (b.how == "all") then return b.how == "all" end
+    if a.how == "all" and (st(a).asked0 or 0) ~= (st(b).asked0 or 0) then return (st(a).asked0 or 0) < (st(b).asked0 or 0) end
     local fa, fb = haveOf(a) / a.keep, haveOf(b) / b.keep
     if fa ~= fb then return fa < fb end
     return a.key < b.key
@@ -308,9 +332,9 @@ local function work()
     local s = st(e)
     if now - started < CFG.startWait then set(e, "starting up", C.lightGray)
     elseif #cpus == 0 then set(e, "no crafting CPU", C.red)
-    elseif room <= 0 then set(e, "waiting for a CPU", C.lightGray)
+    elseif room <= 0 or e.how == "all" and #cpus > 2 and room <= 1 then set(e, "waiting for a CPU", C.lightGray)
     else
-      s.asked = math.min(e.keep - haveOf(e), CFG.maxJob, s.part or math.huge)
+      s.asked = math.min(e.how == "all" and CFG.maxJob or e.keep - haveOf(e), CFG.maxJob, s.part or math.huge)
       local job, why = ask("craftItem", { name = e.name, nbtHash = e.nbt or "", count = s.asked })
       if type(job) == "table" and job.getId then
         s.job, s.jobId, s.asked0 = job, job.getId(), now
@@ -388,7 +412,7 @@ local function counts()
   local ok, craft, bad, low = 0, 0, 0, {}
   for _, e in ipairs(LIST) do
     local s = st(e)
-    if s.col == C.lime then ok = ok + 1 else
+    if s.col == C.lime or e.how == "all" and s.col ~= C.red and s.col ~= C.orange then ok = ok + 1 else
       low[#low + 1] = e
       if s.col == C.yellow then craft = craft + 1 elseif s.col == C.red or s.col == C.orange then bad = bad + 1 end
     end
@@ -461,7 +485,7 @@ local function drawHome(m, w, h, hits)
   for i = 1, math.min(#low, each) do
     local e, y = low[i], top + i * 2 - 1
     if i == each and #low > each then put(m, 2, y, "and " .. (#low - each + 1) .. " more on the Stock page", C.lightGray); break end
-    local n = compact(haveOf(e) or 0) .. "/" .. compact(e.keep)
+    local n = compact(haveOf(e) or 0) .. (e.how == "all" and "" or "/" .. compact(e.keep))
     put(m, 2, y, fit(e.label, bw - #n - 1)); put(m, 2 + bw - #n, y, n, C.lightBlue)
     put(m, 3, y + 1, fit(st(e).text or "", bw - 1), st(e).col or C.lightGray)
     for d = 0, 1 do hits[#hits + 1] = { x1 = 1, x2 = half, y = y + d, action = "name", e = e } end
@@ -520,15 +544,16 @@ local function drawItem(m, name, hits, w, h)
   put(m, 13, 6, r and ((r > 0 and "+" or r < 0 and "-" or "") .. commas(math.abs(r))) or "measuring...", r and (r > 0 and C.lime or r < 0 and C.red) or C.lightGray)
   local half = math.floor(w / 2) + 1
   if e then
-    button(m, hits, half, 5, e.how == "reserve" and "Reserve" or " Craft ", e.how == "reserve" and C.purple or C.blue, "how", e); put(m, half + 9, 5, "keep " .. commas(e.keep), C.white)
+    button(m, hits, half, 5, e.how == "reserve" and "Reserve" or e.how == "all" and "  All  " or " Craft ", e.how == "reserve" and C.purple or e.how == "all" and C.green or C.blue, "how", e); put(m, half + 9, 5, e.how == "all" and "all there is" or "keep " .. commas(e.keep), C.white)
     put(m, half, 6, "Status", C.lightGray); put(m, half + 9, 6, fit(st(e).text or "not checked yet", w - half - 9), st(e).col or C.lightGray)
+    if e.how == "all" then put(m, 2, 8, fit("Crafts as much as the ME has the stuff for.", w - 2), C.lightGray) else
     local x = 2
     button(m, hits, x, 8, " - ", C.gray, "less", e); button(m, hits, x + 4, 8, " + ", C.gray, "more", e)
     x = x + 9
     for _, q in ipairs(QUICK) do
       local t = " " .. (q >= 1024 and (q / 1024 .. "k") or q) .. " "
       if x + #t < w then button(m, hits, x, 8, t, e.keep == q and C.green or C.blue, "keep", { row = e, n = q }); x = x + #t + 1 end
-    end
+    end end
   else button(m, hits, half, 5, can[key] and " Keep this stocked " or " Reserve this ", C.green, "pick", it) end
   local vals = {}
   for _, p in ipairs(hist[key] or {}) do vals[#vals + 1] = p[2] end
@@ -990,12 +1015,11 @@ local function draw(name, m)
       stripe(m, i, y, w)
       put(m, 2, y, fit(e.label, nw - 2))
       hits[#hits + 1] = { x1 = 1, x2 = w, y = y, action = "name", e = e }
-      put(m, cHave, y, fit(compact(haveOf(e) or 0) .. " / " .. compact(e.keep), 14), C.lightBlue)
+      put(m, cHave, y, fit(compact(haveOf(e) or 0) .. " / " .. (e.how == "all" and "all" or compact(e.keep)), 14), C.lightBlue)
       put(m, w - sw + 1, y, fit(s.text or "", sw - 1), s.col or C.lightGray)
       if wide then
-        button(m, hits, cHave - 9, y, e.how == "reserve" and "reserve" or " craft ", e.how == "reserve" and C.purple or C.blue, "how", e)
-        button(m, hits, cBtn, y, " - ", C.gray, "less", e)
-        button(m, hits, cBtn + 4, y, " + ", C.gray, "more", e)
+        button(m, hits, cHave - 9, y, e.how == "reserve" and "reserve" or e.how == "all" and "  all  " or " craft ", e.how == "reserve" and C.purple or e.how == "all" and C.green or C.blue, "how", e)
+        if e.how ~= "all" then button(m, hits, cBtn, y, " - ", C.gray, "less", e); button(m, hits, cBtn + 4, y, " + ", C.gray, "more", e) end
         local sure = ui.confirm == e and os.clock() - ui.confirmAt < 5
         button(m, hits, cBtn + 8, y, sure and " ? " or " x ", sure and C.orange or C.red, "remove", e)
       end
@@ -1122,8 +1146,8 @@ local function touch(name, x, y)
       elseif a == "how" then
         if e.how == "reserve" and not can[e.key] then say(e.label .. " has no pattern, so it can only be a reserve.")
         else
-          e.how, e.touched = e.how == "craft" and "reserve" or "craft", os.clock(); state[e.key] = nil; saveList()
-          say(e.label .. (e.how == "craft" and ": crafted up to its amount." or ": never crafted; other crafts leave this much alone."))
+          e.how, e.touched = e.how == "craft" and "all" or e.how == "all" and "reserve" or "craft", os.clock(); state[e.key] = nil; saveList()
+          say(e.label .. (e.how == "craft" and ": crafted up to its amount." or e.how == "all" and ": crafts all it can, as long as there is stuff for it." or ": never crafted; other crafts leave this much alone."))
         end
       elseif a == "remove" then
         if sure then
