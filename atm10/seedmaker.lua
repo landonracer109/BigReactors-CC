@@ -1,10 +1,10 @@
--- Seed Maker 1.4 : pick a Mystical Agriculture seed, pick how many, the computer runs the altar.
+-- Seed Maker 1.5 : pick a Mystical Agriculture seed, pick how many, the computer runs the altar.
 -- Needs: an ME Bridge, an Infusion Altar and its 8 Infusion Pedestals, all on this computer's wired
 -- network, and a redstone block touching the altar (it keeps the altar switched on).
 -- Everything comes out of the ME and the finished seeds go back into the ME.
 -- With a wireless modem on it, stockkeep's Seeds page shows and orders everything from far away.
 -- Save it as startup.lua so it starts by itself. A monitor is used too if there is one.
-local VERSION = "1.4"
+local VERSION = "1.5"
 local STATE = "seedmaker.db"
 
 -- every seed in the pack: essence tier, seed, what goes on the other four pedestals
@@ -937,7 +937,9 @@ local function catalogue()
   local l = {}
   for i, s in ipairs(SEEDS) do l[i] = { s.id, s.label, s.tier, s.craft and "Inferium Essence" or label(s.essence),
     s.craft and "Wheat Seeds" or s.matName, not s.craft and label(s.base) or false, s.group } end
-  rednet.send(link, { type = "list", seeds = l }, PROTO)
+  local wired = {}
+  for _, n in ipairs(peripheral.getNames()) do wired[#wired + 1] = n .. " = " .. table.concat({ peripheral.getType(n) }, ", ") end
+  rednet.send(link, { type = "list", seeds = l, wired = wired, problem = problem }, PROTO)
 end
 local function numbers()                  -- per seed: can make, in the ME, essence, material, base
   if not stock then return end

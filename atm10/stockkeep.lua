@@ -11,8 +11,10 @@
 -- A row is either "craft" (kept at its amount) or "reserve" (never crafted; a craft that would
 -- take it below its amount is cancelled). Typing on the computer searches the Add page.
 -- UPDATE at the top right appears when GitHub has a newer version; it updates the seed maker too.
+-- "Send to Claude" on the Home page posts what the ME holds, its patterns, CPUs, your list and the seed
+-- maker's numbers to a private address. It needs the file claude.key: the address, a space, the key.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.13"
+local VERSION = "v1.14"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -451,7 +453,7 @@ local function drawHome(m, w, h, hits)
   local top = 10
   band(m, top, w, C.gray)
   put(m, 2, top, "NOT STOCKED YET", C.white, C.gray); put(m, half + 2, top, "CRAFTING NOW", C.white, C.gray)
-  local rows = h - top
+  local rows = h - top - 1                -- the last line has the button
   if #LIST == 0 then put(m, 2, top + 1, "List is empty: tap Add", C.yellow)
   elseif #low == 0 then put(m, 2, top + 1, "Everything is stocked", C.lime) end
   local each = math.floor(rows / 2)
@@ -465,12 +467,13 @@ local function drawHome(m, w, h, hits)
   end
   local y = top + 1
   for _, c in ipairs(cpus) do
-    if c.key and y <= h then
+    if c.key and y < h then
       local n = compact(c.n)
       put(m, half + 2, y, fit(c.label, bw - #n - 1)); put(m, half + 2 + bw - #n, y, n, C.yellow); y = y + 1
     end
   end
   if y == top + 1 then put(m, half + 2, y, "Nothing", C.lightGray) end
+  button(m, hits, w - 16, h, " Send to Claude ", C.purple, "send")
 end
 
 -- a filled graph drawn with the 2x3 dots inside each character
@@ -555,7 +558,7 @@ local function seedMail(from, m)          -- true when the screens should be dra
   if type(m) ~= "table" or seeds.id and from ~= seeds.id then return false end
   if m.type == "list" and type(m.seeds) == "table" then
     if not seeds.id then seeds.id = from; save(SEED_FILE, { id = from }); log("linked to the seed maker, computer " .. from) end
-    seeds.list = m.seeds
+    seeds.list, seeds.wired, seeds.problem = m.seeds, m.wired, m.problem
   elseif not seeds.id then return false
   elseif m.type == "stock" and type(m.n2) == "table" and type(m.parts) == "table" then seeds.n, seeds.parts = m.n2, m.parts
   elseif m.type == "state" and type(m.queue) == "table" then
@@ -598,10 +601,84 @@ local function runUpdate()
     say("Not updated: " .. tostring(why)); log("not updated: " .. tostring(why))
   elseif not update.seedmaker then say("Everything is up to date.") end
 end
+-- everything there is to know about this setup, as plain text
+local function describe()
+  local out = {}
+  local function add(...) out[#out + 1] = table.concat({ ... }, "\t") end
+  local function dump(title, v)
+    if v == nil then return end
+    local function plain(x, deep)           -- a running job brings functions along: those can't be written down
+      if type(x) == "function" then return nil elseif type(x) ~= "table" then return x end
+      if deep > 8 then return "..." end
+      local c = {}
+      for k, y in pairs(x) do if type(k) ~= "table" and type(k) ~= "function" then c[k] = plain(y, deep + 1) end end
+      return c
+    end
+    local ok, t = pcall(textutils.serialize, plain(v, 0), { compact = true })
+    add("## " .. title .. (ok and "" or ": can't be written")); add(tostring(t):sub(1, 20000))
+  end
+  local function stacks(title, list)
+    if type(list) ~= "table" then add("## " .. title .. ": no answer"); return 0 end
+    local l = {}
+    for _, it in pairs(list) do if type(it) == "table" and it.name then l[#l + 1] = it end end
+    table.sort(l, function(a, b) local x, y = tonumber(a.count) or 0, tonumber(b.count) or 0
+      if x ~= y then return x > y end return tostring(a.name) < tostring(b.name) end)
+    add("## " .. title .. ": " .. #l)
+    for i, it in ipairs(l) do
+      add(("%.0f"):format(tonumber(it.count) or 0), tostring(it.name), (clean(it)).label or "", it.nbt and it.nbt ~= "" and tostring(it.nbt) or nil)
+      if i % 500 == 0 then sleep(0) end
+    end
+    return #l
+  end
+  add("stockkeep " .. VERSION, "computer " .. os.getComputerID(), os.getComputerLabel() or "no label", "epoch " .. os.epoch("utc"))
+  add("bridge " .. tostring(bridge and true or false), "online " .. tostring(online))
+  dump("storage and power", info)
+  dump("crafting CPUs", ask("getCraftingCPUs"))
+  local n = stacks("items (count, id, name, nbt)", ask("getItems"))
+  stacks("craftable", ask("getCraftableItems"))
+  stacks("fluids", ask("getFluids")); stacks("chemicals", ask("getChemicals"))
+  add("## stock list (how, keep, have, id, status)")
+  for _, e in ipairs(LIST) do add(e.how, e.keep, haveOf(e) or 0, e.name, tostring(st(e).text)) end
+  add("## touching or wired to this computer")
+  for _, name in ipairs(peripheral.getNames()) do
+    local m = peripheral.hasType(name, "monitor") and peripheral.wrap(name)
+    local size = ""
+    if m then local w, h = m.getSize(); size = w .. "x" .. h end
+    add(name, table.concat({ peripheral.getType(name) }, ", "), size)
+  end
+  add("## seed maker: " .. (seedsUp() and "on" or "not heard"), "version " .. tostring(seeds.state and seeds.state.version), tostring(seeds.problem or ""))
+  for _, l in ipairs(seeds.wired or {}) do add(l) end
+  dump("seed queue", seeds.state and seeds.state.queue)
+  if seeds.list and seeds.n then
+    add("## seeds (id, can make, have)")
+    for i, x in ipairs(seeds.list) do local v = seeds.n[i]; if v then add(x[1], v[1], v[2]) end end
+  end
+  local h = fs.open(LOG_FILE, "r")
+  if h then local t = h.readAll() or ""; h.close(); add("## log"); add(t:sub(-8000)) end
+  return table.concat(out, "\n"), n
+end
+local function sendSetup()
+  local h = fs.open("claude.key", "r")
+  local where, key
+  if h then where, key = (h.readAll() or ""):match("(https?://%S+)%s+(%S+)"); h.close() end
+  if not key then return say("Drag the file claude.key onto this computer first.") end
+  if not http then return say("Not sent: this server has web access turned off.") end
+  if not bridge then return say("Not sent: no ME Bridge.") end
+  say("Collecting everything..."); drawAll()
+  local text, n = describe()
+  local ok, res, why = pcall(http.post, where, text, { ["X-Key"] = key, ["Content-Type"] = "text/plain" })
+  if ok and res then res.close(); say("Sent to Claude: " .. n .. " kinds of item."); log("setup sent, " .. #text .. " bytes")
+  else say("Not sent: " .. tostring(ok and why or res)); log("setup not sent: " .. tostring(ok and why or res)) end
+end
 local function updater()
   local at = os.clock() + 20
   while true do
     if update.ask == "update" then update.ask = nil; runUpdate(); drawAll()
+    elseif update.ask == "send" then
+      update.ask = nil
+      local ok, err = pcall(sendSetup)
+      if not ok then say("Not sent: " .. tostring(err)); log("setup not sent: " .. tostring(err)) end
+      drawAll()
     elseif update.ask then update.ask = nil; lookForUpdates(true); drawAll()
     elseif os.clock() >= at then at = os.clock() + 1800
       local had = update.stockkeep or update.seedmaker
@@ -928,7 +1005,7 @@ local function touch(name, x, y)
       elseif a == "name" then
         ui.back[name], ui.item[name], ui.mode[name] = ui.mode[name] or "home", e.key, "item"
       elseif a == "seedpick" then seeds.pick[name], seeds.amount[name] = e, 16; seedCmd({ what = "look" })
-      elseif a == "update" or a == "lookup" then update.ask = a; say(a == "update" and "Updating..." or "Looking for a new version...")
+      elseif a == "update" or a == "lookup" or a == "send" then update.ask = a; say(a == "update" and "Updating..." or a == "send" and "Sending..." or "Looking for a new version...")
       elseif a == "seedgroup" then seeds.group[name], ui.page[name] = e, 1
       elseif a == "seedback" then seeds.pick[name] = nil
       elseif a == "seedamount" then seeds.amount[name] = math.max(1, math.min(9999, e))
