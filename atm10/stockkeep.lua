@@ -6,7 +6,9 @@
 --   Add     everything the ME can craft; tap one to put it on the list
 --   Trends  what is going up or down, per hour
 --   Seeds   orders Mystical Agriculture seeds from the seed maker at the infusion altar (another
---           computer): both need a wireless modem, or be on the same wired modems
+--           computer): both need a wireless modem, or be on the same wired modems. Seeds you have
+--           planted leave the list for the Planted tab: by themselves once their essence shows up in
+--           the ME, or with the Planted button on the seed's page
 -- Tap an item's name on any page for its own page: a graph of the last hour and quick amounts.
 -- A row is "craft" (kept at its amount), "all" (crafted for as long as the ME has the stuff for it, like
 -- turning every essence into its item) or "reserve" (never crafted; a craft that would
@@ -16,7 +18,7 @@
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.18"
+local VERSION = "v1.19"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -35,6 +37,7 @@ local CFG = {
   logKeep   = 200,
 }
 local LIST_FILE, UI_FILE, LOG_FILE, SEED_FILE = "stockkeep.list", "stockkeep.pages", "stockkeep.log", "stockkeep.seeds"
+local PLANT_FILE = "stockkeep.planted"
 local LADDER = { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536,
                  131072, 262144, 524288, 1048576 }
 local C = colors
@@ -88,6 +91,7 @@ local cpus = {}            -- { busy, key, label, n }
 local info = {}            -- storage and power
 local state = {}           -- row key -> { text, col, jobId, job, asked, tryAfter, wait, part, ... }
 local hist = {}            -- key -> { {t, n}, ... }
+local planted = {}         -- seed id -> true (planted) / false (you said it is not)
 local started = os.clock()
 local ui = { hits = {}, page = {}, mode = {}, rows = {}, search = "", message = nil, messageAt = 0,
              confirm = nil, confirmAt = 0, item = {}, back = {} }
@@ -140,7 +144,17 @@ local function needAll()
   if hasReserve() then return true end
   for _, e in ipairs(LIST) do if e.how == "all" then return true end end
   for _, e in ipairs(LIST) do if online and not can[e.key] then return true end end
-  for _, m in pairs(ui.mode) do if m == "trends" or m == "addall" or m == "fields" then return true end end
+  for _, m in pairs(ui.mode) do if m == "trends" or m == "addall" or m == "fields" or m == "seeds" then return true end end
+end
+
+-- a crop's essence in the ME means it grows here (inferium comes from every crop, so it says nothing)
+local function lookPlanted()
+  local new
+  for _, it in pairs(all) do
+    local id = it.count > 0 and it.name:match("^mystical%a+:(.+)_essence$")
+    if id and id ~= "inferium" and planted[id] == nil then planted[id], new = true, true end
+  end
+  if new then save(PLANT_FILE, planted) end
 end
 
 -- true once a row is far enough under its amount to be worth a job: a quarter of it, at most 256
@@ -167,6 +181,7 @@ local function look()
           if all[c.key] then all[c.key].count = all[c.key].count + c.count else all[c.key] = c end
         end
       end
+      lookPlanted()
       for key, it in pairs(all) do sample(key, now, it.count) end
       for key in pairs(hist) do if not all[key] and not can[key] then sample(key, now, 0) end end
     end
@@ -674,6 +689,7 @@ local function describe()
   end
   add("## seed maker: " .. (seedsUp() and "on" or "not heard"), "version " .. tostring(seeds.state and seeds.state.version), tostring(seeds.problem or ""))
   for _, l in ipairs(seeds.wired or {}) do add(l) end
+  dump("planted seeds", planted)
   dump("seed queue", seeds.state and seeds.state.queue)
   if seeds.list and seeds.n then
     add("## seeds (id, can make, have)")
@@ -747,11 +763,12 @@ local function seedRadio()
   end
 end
 local GROUPS = { "Materials", "Mob drops", "Other" }
+local PLANTED = 4                           -- the tab with the seeds that are already in the ground
 local function seedRows(group)
   local a, b, find = {}, {}, ui.search:lower()
   for i, s in ipairs(seeds.list) do
     local p = s[2]:lower():find(find, 1, true)
-    if (find == "" or p) and (group == 0 or (s[7] or 1) == group) then local l = (find == "" or p == 1) and a or b; if s[2]:lower() == find then table.insert(l, 1, i) else l[#l + 1] = i end end
+    if (find == "" or p) and (planted[s[1]] == true) == (group == PLANTED) and (group == 0 or group == PLANTED or (s[7] or 1) == group) then local l = (find == "" or p == 1) and a or b; if s[2]:lower() == find then table.insert(l, 1, i) else l[#l + 1] = i end end
   end
   for _, i in ipairs(b) do a[#a + 1] = i end
   return a
@@ -827,6 +844,8 @@ function drawSeeds(m, name, w, h, hits, mode)
     x = 2
     for _, d in ipairs({ 4, 16, 17, 24, 32, 64 }) do local t = " " .. d .. " "; button(m, hits, x, 14, t, d == n and C.green or C.blue, "seedamount", d); x = x + #t + 1 end
     button(m, hits, 2, 16, "   Make " .. commas(n) .. "   ", C.lime, "seedmake", pick, C.black)
+    local down = planted[seeds.list[pick][1]] == true
+    button(m, hits, 21, 16, w >= 34 and (down and " Not planted " or " Planted ") or down and " Unplant" or " Planted", down and C.gray or C.green, "seedplanted", pick)
     if h >= 18 then put(m, 2, 18, fit("Items your seed queue needs are not counted.", w - 2), C.gray) end
     return
   end
@@ -842,8 +861,20 @@ function drawSeeds(m, name, w, h, hits, mode)
   local from = (page - 1) * rows
   if mode == "seeds" then
     local x = 1
-    for g = 0, 3 do local t = " " .. (GROUPS[g] or "All") .. " "; button(m, hits, x, 3, t, g == group and C.green or C.gray, "seedgroup", g); x = x + #t end
-    if #list == 0 then put(m, 2, 5, "Nothing matches the search.", C.yellow) end
+    local down = 0
+    for _, l in ipairs(seeds.list) do if planted[l[1]] == true then down = down + 1 end end
+    for g = 0, PLANTED do
+      local t = " " .. (g == 0 and "All" or g == PLANTED and "Planted " .. down or GROUPS[g]) .. " "
+      if w < 48 then t = ({ [0] = " All ", " Mats ", " Mobs ", " Etc ", " Planted" })[g] end
+      button(m, hits, x, 3, t, g == group and C.green or C.gray, "seedgroup", g); x = x + #t
+    end
+    if #list == 0 then
+      local t = "Nothing matches the search."
+      if group == PLANTED then t = ui.search == "" and "No seeds marked as planted yet." or "No planted seed matches the search."
+      elseif ui.search == "" then t = "All planted: see the Planted tab"
+      elseif #seedRows(PLANTED) > 0 then t = "Already planted: see Planted tab" end
+      put(m, 2, 5, fit(t, w - 2), C.yellow)
+    end
     for col = 1, across do
       local x0, cw = (col - 1) * wide + 1, col < across and wide - 1 or w - (across - 1) * wide
       local c1 = math.min(cw - 14, 27); local c2 = math.min(cw - 5, c1 + 10)
@@ -1127,6 +1158,9 @@ local function touch(name, x, y)
       elseif a == "update" or a == "lookup" or a == "send" then update.ask = a; say(a == "update" and "Updating..." or a == "send" and "Sending..." or "Looking for a new version...")
       elseif a == "fieldcount" then ui.mode["#fields"] = math.max(1, math.min(36, e)); save(UI_FILE, ui.mode)
       elseif a == "seedgroup" then seeds.group[name], ui.page[name] = e, 1
+      elseif a == "seedplanted" then
+        local l = seeds.list[e]; planted[l[1]] = planted[l[1]] ~= true; save(PLANT_FILE, planted); seeds.pick[name] = nil
+        say(l[2] .. (planted[l[1]] and " marked as planted: now on the Planted tab." or " is back on the list."))
       elseif a == "seedback" then seeds.pick[name] = nil
       elseif a == "seedamount" then seeds.amount[name] = math.max(1, math.min(9999, e))
       elseif a == "seedmake" then
@@ -1169,6 +1203,7 @@ reindex()
 ui.mode = load(UI_FILE)
 for n, m in pairs(ui.mode) do if m == "item" then ui.mode[n] = "home" end end
 seeds.id = tonumber(load(SEED_FILE).id)
+planted = load(PLANT_FILE)
 findBridge()
 -- start by itself after a restart (never replaces another program's startup)
 local me = shell and shell.getRunningProgram() or "stockkeep.lua"
