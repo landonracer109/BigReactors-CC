@@ -8,11 +8,12 @@
 -- With an ender modem on my free side the status page sees me everywhere, without one only when I'm home.
 -- Slot 16 holds one furnace: placed, it shows me which way I'm facing. Where I am I know from my fuel: every move costs 1.
 -- Never move me by hand; to start over from home: rm castle.*  then castle <number>
-local V = "1.1"
+local V = "1.2"
 local FLOORS, CAP = { 54, 44, 34, 24, 4, -6, -16, -26, -36, -56 }, 63
 local HOME_Y, HZ, FURN, LANE = CAP + 1, -16, 16, 100        -- home row z -16, turtle 1 at x 0; lanes at y 100 (out) and 102 (back)
 local STRIPX = -32                                          -- the free column west of the castle
 local SH, LOW, WIDE = 15, 1, 15                             -- digging: my shaft is the outermost column; column 0 is the old wall, it stays till the rooms
+local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local CHANNEL = 4471
 local DX, DZ = { [0] = -1, 0, 1, 0 }, { [0] = 0, -1, 0, 1 } -- 0 west, 1 north, 2 east, 3 south
 local NAMES = { west = 0, north = 1, east = 2, south = 3 }
@@ -189,8 +190,7 @@ local function post() if J() == 5 then return STRIPX, plan.zc end return shaftXZ
 local function flyOut()
   local px, pz = post()
   if x == px and z == pz then return end
-  if z == HZ and y < LANE then toY(LANE) end
-  if y <= LANE and z == HZ then toY(LANE); toX(px) end
+  if z == HZ and x ~= px then toY(LANE); toX(px) end      -- also when a restart caught me on the way home, two higher
   if z ~= pz then toY(LANE); toZ(pz) end
 end
 local function flyHome()                    -- from my column, or somewhere on the way
@@ -314,7 +314,34 @@ local function goHome()               -- from anywhere in my own piece
   flyHome(); going = false
 end
 local function toShaft() if y > CAP or U() ~= SH or VV() ~= plan.za then if onWay() then flyOut() else toU(SH); toV(plan.za) end end end
+---------------------------------------------------------------- the UPDATE button of the status screen: only at home, only over the wire. The new program goes on where the old one was
+local upgrade, askUpdate
+do
+  local ME, FROM, tried = "castle", "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/", -1e9
+  upgrade = function(m)
+    local want = type(m) == "table" and m.castle and type(m.update) == "table" and m.update[ME]
+    if type(want) ~= "string" or want == V or not (x == st.n - 1 and y == HOME_Y and z == HZ) or os.clock() - tried < 30 then return end
+    tried = os.clock()
+    local r = http.get(FROM .. ME .. ".lua"); if not r then return end
+    local t = r.readAll(); r.close()
+    if not t:find('local V = "' .. want .. '"', 1, true) or not _G.load(t) then return end      -- GitHub still has the old one, or half a file: next time
+    local h = fs.open(ME .. ".new.lua", "w"); if not h then return end
+    h.write(t); h.close(); if fs.getSize(ME .. ".new.lua") < #t then fs.delete(ME .. ".new.lua"); return end
+    print("Updating to " .. want); save()
+    if fs.exists(ME .. ".lua") then fs.delete(ME .. ".lua") end
+    fs.move(ME .. ".new.lua", ME .. ".lua"); os.reboot()
+  end
+  askUpdate = function()               -- every time I come home: a second to hear whether there's something new
+    if not wired then return end
+    wired.open(CHANNEL); local timer = os.startTimer(1)
+    while true do
+      local e, a, _, _, m = os.pullEvent()
+      if e == "timer" and a == timer then return elseif e == "modem_message" and type(m) == "table" and m.update and a == peripheral.getName(wired) then upgrade(m); return end
+    end
+  end
+end
 local function service(want)
+  askUpdate()
   local keep = {}
   burn(6000)
   if want or st.phase ~= "dig" or st.wet then keep["minecraft:cobblestone"] = 640 end
@@ -500,6 +527,7 @@ local function carry()                -- what the next jobs need, as much as fit
   return N, order
 end
 local function load()
+  askUpdate()
   local digs = 0; for i = st.idx + 1, math.min(#ops, st.idx + 60) do if ops[i][4] == "c" then digs = digs + 1 end end
   local N, order = carry()
   if digs > 40 then N, order = {}, {} end       -- clearing: come empty
@@ -601,6 +629,7 @@ local function waitForAll()           -- everybody finished this step, and for t
       tell(true); timer = os.startTimer(2)
       if ready >= 4 and (J() ~= 4 or yes) then break end
     elseif e == "modem_message" and type(m) == "table" and m.castle and a == peripheral.getName(wired) then
+      upgrade(m)
       if m.go == J() + 1 then yes = true
       elseif m.n and m.stage then
         if m.stage > st.stage then if not ahead or m.stage < ahead.stage then ahead = m end          -- somebody has gone on already
@@ -719,11 +748,12 @@ if fresh then
   local h = fs.open("startup.lua", "w"); h.write('shell.run("castle")'); h.close()
   os.setComputerLabel("castle" .. n)
 elseif not st then stop("Usage: castle <number>")
-elseif st.done == turtle.getFuelLevel() then print("The castle is finished."); return end
+end
+local over = not fresh and st.done == turtle.getFuelLevel()
 print("castle " .. V .. ", turtle " .. st.n .. " of " .. st.crew)
 modems()
-if not x then resume(); modems() end
-while true do
+if over then x, y, z, f, ops = st.n - 1, HOME_Y, HZ, 1, {} elseif not x then resume(); modems() end
+while not over do
   local lists; plan, lists = readPlan(); ops = not wetJob() and lists(J()) or nil
   if x == st.n - 1 and z == HZ and y == HOME_Y then dock(); gear(); if turtle.getFuelLevel() < 2500 then fuelUp(2500) end end
   if not st.idle then
@@ -732,4 +762,18 @@ while true do
   end
   waitForAll()
 end
-st.done = turtle.getFuelLevel(); st.idle = true; save(); say("The castle is finished!" .. (st.skipped and " I left out " .. st.skipped .. " blocks." or ""))
+st.done = turtle.getFuelLevel(); st.idle = true; if not over then save() end
+say("The castle is finished!" .. (st.skipped and " I left out " .. st.skipped .. " blocks." or "") .. " For the 5x5 under it: press Y on any turtle, or the button on the status screen.")
+-- I stay on and wait for the 5x5. Then deepsetup gets the new program and starts it
+if wired then wired.open(CHANNEL) end
+local timer = os.startTimer(5)
+while true do
+  local e, a1, _, _, m = os.pullEvent()
+  if e == "modem_message" and wired and a1 == peripheral.getName(wired) then upgrade(m) end
+  if e == "timer" and a1 == timer then tell(true); timer = os.startTimer(10)
+  elseif e == "char" and a1:lower() == "y" or e == "modem_message" and type(m) == "table" and m.castle and m.go == "deep" and wired and a1 == peripheral.getName(wired) then
+    if e == "char" and wired then for _ = 1, 3 do wired.transmit(CHANNEL, CHANNEL, { castle = V, go = "deep" }) end end
+    local r; for _ = 1, 20 do r = http.get(WEB .. "deepsetup.lua"); if r then break end say("I can't reach GitHub. I keep trying."); sleep(10) end
+    if r then local go = _G.load(r.readAll(), "=deepsetup", nil, _ENV or getfenv()); r.close(); ops = {}; if go then return go(tostring(st.n)) end end
+  end
+end
