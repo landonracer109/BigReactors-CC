@@ -4,7 +4,7 @@
 -- Everything comes out of the ME and the finished seeds go back into the ME.
 -- With a wireless modem on it, stockkeep's Seeds page shows and orders everything from far away.
 -- Save it as startup.lua so it starts by itself. A monitor is used too if there is one.
-local VERSION = "1.8"
+local VERSION = "1.9"
 local STATE = "seedmaker.db"
 
 -- every seed in the pack: essence tier, seed, what goes on the other four pedestals
@@ -158,11 +158,22 @@ local function pretty(id)
   return (id:gsub("_", " "):gsub("(%a)(%w*)", function(a, b) return a:upper() .. b end))
 end
 -- how the ME makes the parts (from the pack's recipes): what, how many it takes, of what.
+-- Fluix as in the reaction chamber (16 of each make 64), steel as in Mekanism's infuser.
 -- Only used when the ME has a pattern for "what". A name with # is any item with that tag.
 local CHAIN = {}
 for what, n, from in ([[
 ae2:fluix_block 4 ae2:fluix_crystal
 ae2:quartz_block 4 ae2:certus_quartz_crystal
+ae2:fluix_crystal 0.25 ae2:charged_certus_quartz_crystal
+ae2:fluix_crystal 0.25 #c:gems/quartz
+ae2:fluix_crystal 0.25 #c:dusts/redstone
+ae2:charged_certus_quartz_crystal 1 ae2:certus_quartz_crystal
+#c:ingots/steel 1 alltheores:steel_dust
+alltheores:steel_dust 1 mekanism:enriched_iron
+alltheores:steel_dust 0.125 mekanism:enriched_carbon
+mekanism:enriched_iron 1 #c:ingots/iron
+mekanism:enriched_iron 0.125 mekanism:enriched_carbon
+mekanism:enriched_carbon 1 minecraft:coal
 allthecompressed:blazing_crystal_block_1x 9 powah:blazing_crystal_block
 allthecompressed:brass_block_1x 9 alltheores:brass_block
 allthecompressed:bronze_block_1x 9 alltheores:bronze_block
@@ -223,7 +234,7 @@ mysticalagriculture:prosperity_seed_base 4 mysticalagriculture:prosperity_shard
 mysticalagriculture:prosperity_seed_base 1 minecraft:wheat_seeds
 mysticalagriculture:soulium_seed_base 1 mysticalagriculture:prosperity_seed_base
 mysticalagriculture:soulium_seed_base 2 mysticalagriculture:soulium_dust
-]]):gmatch("(%S+) (%d+) (%S+)") do CHAIN[what] = CHAIN[what] or {}; table.insert(CHAIN[what], { from, tonumber(n) }) end
+]]):gmatch("(%S+) ([%d%.]+) (%S+)") do CHAIN[what] = CHAIN[what] or {}; table.insert(CHAIN[what], { from, tonumber(n) }) end
 -- what the ME makes out of an essence: what, how many, from how many, of what. When the ME has a pattern for one of these
 -- I count the essence, and that's all there is ("+": there may be other ways to get it, so then I can't be sure).
 local GROWN = {}
@@ -236,6 +247,7 @@ ae2:certus_quartz_crystal 6 8 certus_quartz
 #c:dusts/redstone 12 8 redstone
 #c:dusts/glowstone 12 8 glowstone
 minecraft:coal 12 8 coal
+#c:ingots/draconium 1 8 draconium
 minecraft:amethyst_shard 20 8 amethyst
 #c:ingots/iron 6 8 iron +
 #c:ingots/gold 4 8 gold +
@@ -462,9 +474,10 @@ end
 -- how far one item goes: { ready, { what it is made from in the end }, how many there can be }
 -- a "what" is { label, how many for one, how many there are, the ME has a pattern I don't know, no pattern }
 local function reach(pool, key, name)
-  local list, at = {}, {}
+  local list, at, seen = {}, {}, {}
   local function walk(k)
-    local need = {}
+    if seen[k] then return seen[k] end       -- used in two places (coal in steel): what there is counts once
+    local need = {}; seen[k] = need
     if craftable[k] and CHAIN[k] then
       for _, c in ipairs(CHAIN[k]) do for l, u in pairs(walk(c[1])) do need[l] = (need[l] or 0) + u * c[2] end end
     else
@@ -478,6 +491,7 @@ local function reach(pool, key, name)
   for l, u in pairs(walk(key)) do at[l][2] = u end
   local most = math.huge
   for _, l in ipairs(list) do most = math.min(most, math.floor(l[3] / l[2])) end
+  for _, l in ipairs(list) do l[3] = math.floor(l[3]) end
   return { pool[key], list, most }
 end
 -- "ok" = ready, "craft" = the ME has all it takes, "maybe" = the ME has a pattern but I can't check it,
