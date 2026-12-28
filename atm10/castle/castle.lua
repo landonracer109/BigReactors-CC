@@ -8,7 +8,7 @@
 -- With an ender modem on my free side the status page sees me everywhere, without one only when I'm home.
 -- Slot 16 holds one furnace: placed, it shows me which way I'm facing. Where I am I know from my fuel: every move costs 1.
 -- Never move me by hand; to start over from home: rm castle.*  then castle <number>
-local V = "1.0"
+local V = "1.1"
 local FLOORS, CAP = { 54, 44, 34, 24, 4, -6, -16, -26, -36, -56 }, 63
 local HOME_Y, HZ, FURN, LANE = CAP + 1, -16, 16, 100        -- home row z -16, turtle 1 at x 0; lanes at y 100 (out) and 102 (back)
 local STRIPX = -32                                          -- the free column west of the castle
@@ -83,7 +83,7 @@ local function tell(now)
   local a, b = progress()
   local m = { union = st.union, found = st.found, castle = V, n = st.n, crew = st.crew, stage = st.stage, idle = st.idle, done = a, of = b, x = x, y = y, z = z, fuel = turtle.getFuelLevel(), msg = told, bad = trouble, skipped = st.skipped }
   if air then air.transmit(CHANNEL, CHANNEL, m) end
-  if wired then wired.transmit(CHANNEL, CHANNEL, m) end
+  if wired and x == st.n - 1 and y == HOME_Y and z == HZ then wired.transmit(CHANNEL, CHANNEL, m) end      -- only at home: anywhere else another turtle may be below me
 end
 local function say(t, bad)                 -- bad: somebody has to look at me
   trouble = bad or nil
