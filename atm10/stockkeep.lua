@@ -18,7 +18,7 @@
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.19"
+local VERSION = "v1.20"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -38,6 +38,7 @@ local CFG = {
 }
 local LIST_FILE, UI_FILE, LOG_FILE, SEED_FILE = "stockkeep.list", "stockkeep.pages", "stockkeep.log", "stockkeep.seeds"
 local PLANT_FILE = "stockkeep.planted"
+local FIELD_SEEDS = 14     -- plants in one 5x5 field (8 of one crop + 6 of another, or 14 of one)
 local LADDER = { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536,
                  131072, 262144, 524288, 1048576 }
 local C = colors
@@ -814,7 +815,7 @@ function drawSeeds(m, name, w, h, hits, mode)
   local pick = mode == "seeds" and seeds.pick[name]
   local s = pick and seeds.list[pick]
   if s then
-    local n = seeds.amount[name] or 16
+    local n = seeds.amount[name] or FIELD_SEEDS
     button(m, hits, 2, 3, " < Back ", C.gray, "seedback"); put(m, 12, 3, fit(s[2] .. " Seeds", w - 13), TIER[s[3]])
     local v = seeds.n and seeds.n[pick]
     local lacks, maybe, crafts
@@ -842,7 +843,7 @@ function drawSeeds(m, name, w, h, hits, mode)
     local x = 2
     for _, d in ipairs({ -16, -4, -1, 1, 4, 16 }) do local t = " " .. (d > 0 and "+" or "") .. d .. " "; button(m, hits, x, 12, t, C.gray, "seedamount", n + d); x = x + #t + 1 end
     x = 2
-    for _, d in ipairs({ 4, 16, 17, 24, 32, 64 }) do local t = " " .. d .. " "; button(m, hits, x, 14, t, d == n and C.green or C.blue, "seedamount", d); x = x + #t + 1 end
+    for _, d in ipairs({ 6, 8, 14, 16, 28, 64 }) do local t = " " .. d .. " "; button(m, hits, x, 14, t, d == n and C.green or C.blue, "seedamount", d); x = x + #t + 1 end
     button(m, hits, 2, 16, "   Make " .. commas(n) .. "   ", C.lime, "seedmake", pick, C.black)
     local down = planted[seeds.list[pick][1]] == true
     button(m, hits, 21, 16, w >= 34 and (down and " Not planted " or " Planted ") or down and " Unplant" or " Planted", down and C.gray or C.green, "seedplanted", pick)
@@ -917,7 +918,7 @@ function drawSeeds(m, name, w, h, hits, mode)
 end
 
 -- what the 5x5 seed fields still take: per field, and what every part is made of (out, then what goes in)
-local FIELD = { { "ae2:growth_accelerator", 7 }, { "farmingforblockheads:red_fertilizer", 17 }, { "mysticalagriculture:prosperity_seed_base", 17 }, { "minecraft:glowstone", 1 } }
+local FIELD = { { "ae2:growth_accelerator", 10 }, { "farmingforblockheads:red_fertilizer", FIELD_SEEDS }, { "mysticalagriculture:prosperity_seed_base", FIELD_SEEDS }, { "minecraft:glowstone", 1 } }
 local MADE = {
   ["ae2:growth_accelerator"] = { 1, { "ae2:fluix_block", 1 }, { "ae2:quartz_glass", 2 }, { "ae2:fluix_glass_cable", 2 }, { "minecraft:iron_ingot", 4 } },
   ["ae2:fluix_block"] = { 1, { "ae2:fluix_crystal", 4 } },
@@ -987,7 +988,7 @@ function drawFields(m, name, w, h, hits)
   end
   rowBg = nil
   if pages > 1 then button(m, hits, 2, h, " < ", C.gray, "prev"); put(m, 6, h, page .. "/" .. pages); button(m, hits, 12, h, " > ", C.gray, "next")
-  else put(m, 2, h, fit("Per field: 7 accelerators, 17 plants. Each seed's own stuff is on Seeds.", w - 2), C.gray) end
+  else put(m, 2, h, fit("Per field: 10 accelerators, 14 plants. Each seed's own stuff is on Seeds.", w - 2), C.gray) end
 end
 local function draw(name, m)
   local w, h = m.getSize()
@@ -1154,7 +1155,7 @@ local function touch(name, x, y)
         log("added " .. e.label .. " (" .. row.how .. " " .. row.keep .. ")")
       elseif a == "name" then
         ui.back[name], ui.item[name], ui.mode[name] = ui.mode[name] or "home", e.key, "item"
-      elseif a == "seedpick" then seeds.pick[name], seeds.amount[name] = e, 16; seedCmd({ what = "look" })
+      elseif a == "seedpick" then seeds.pick[name], seeds.amount[name] = e, FIELD_SEEDS; seedCmd({ what = "look" })
       elseif a == "update" or a == "lookup" or a == "send" then update.ask = a; say(a == "update" and "Updating..." or a == "send" and "Sending..." or "Looking for a new version...")
       elseif a == "fieldcount" then ui.mode["#fields"] = math.max(1, math.min(36, e)); save(UI_FILE, ui.mode)
       elseif a == "seedgroup" then seeds.group[name], ui.page[name] = e, 1
@@ -1164,8 +1165,8 @@ local function touch(name, x, y)
       elseif a == "seedback" then seeds.pick[name] = nil
       elseif a == "seedamount" then seeds.amount[name] = math.max(1, math.min(9999, e))
       elseif a == "seedmake" then
-        seedCmd({ what = "add", id = seeds.list[e][1], n = seeds.amount[name] or 16 })
-        say(commas(seeds.amount[name] or 16) .. " " .. seeds.list[e][2] .. " Seeds ordered."); seeds.pick[name] = nil
+        seedCmd({ what = "add", id = seeds.list[e][1], n = seeds.amount[name] or FIELD_SEEDS })
+        say(commas(seeds.amount[name] or FIELD_SEEDS) .. " " .. seeds.list[e][2] .. " Seeds ordered."); seeds.pick[name] = nil
         ui.mode[name], ui.page[name] = "seedqueue", 1
       elseif a == "seedcmd" then seedCmd(e)
       elseif a == "seedforget" then

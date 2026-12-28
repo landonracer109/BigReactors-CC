@@ -4,7 +4,7 @@
 -- Everything comes out of the ME and the finished seeds go back into the ME.
 -- With a wireless modem on it, stockkeep's Seeds page shows and orders everything from far away.
 -- Save it as startup.lua so it starts by itself. A monitor is used too if there is one.
-local VERSION = "1.7"
+local VERSION = "1.8"
 local STATE = "seedmaker.db"
 
 -- every seed in the pack: essence tier, seed, what goes on the other four pedestals
@@ -786,7 +786,7 @@ local function install(what, path)        -- true, or nil and why not
 end
 
 ------------------------------------------------------------------------------------------ screens
-local view = { page = "seeds", search = "", group = 0, pick = nil, n = 16, typed = false }
+local view = { page = "seeds", search = "", group = 0, pick = nil, n = 14, typed = false }
 local screens = {}
 local function screenList()
   local t = { { t = term.current(), name = "term", scroll = {} } }
@@ -869,7 +869,7 @@ local function draw(sc)
     x = 3
     for _, d in ipairs({ -16, -4, -1, 1, 4, 16 }) do x = button(x, row, (d > 0 and "+" or "") .. d, colors.white, colors.gray, set(view.n + d)) end
     row = row + 2; x = 3
-    for _, d in ipairs({ 4, 16, 17, 24, 32, 64 }) do x = button(x, row, tostring(d), colors.white, view.n == d and colors.green or colors.gray, set(d)) end
+    for _, d in ipairs({ 6, 8, 14, 16, 28, 64 }) do x = button(x, row, tostring(d), colors.white, view.n == d and colors.green or colors.gray, set(d)) end
     row = row + 2
     x = button(3, row, "Make " .. view.n, colors.black, colors.lime, function() view.add() end)
     button(x + 1, row, "Back", colors.white, colors.gray, function() view.pick = nil end)
@@ -895,7 +895,7 @@ local function draw(sc)
       put(cw - 12 - #a, y, a, c and c > 0 and colors.lime or colors.gray)
       local b = stock and short(stock.n[s.item] or 0) or "-"
       put(cw - #b, y, b, b == "0" and colors.gray or colors.lightBlue)
-      sc.hit[#sc.hit + 1] = { 1, y, w, y, function() view.pick, view.n, view.typed = s, 16, false; stockAt = -1e9 end }
+      sc.hit[#sc.hit + 1] = { 1, y, w, y, function() view.pick, view.n, view.typed = s, 14, false; stockAt = -1e9 end }
     end
     rowBg = nil
     if #list == 0 then put(3, 7, "No seed matches that", colors.lightGray) end
@@ -1062,7 +1062,7 @@ local function ui()
       if e[2] == keys.backspace then
         if view.pick then view.n, view.typed = math.floor(view.n / 10), true else view.search = view.search:sub(1, -2) end; dirty = true
       elseif e[2] == keys.enter then
-        if view.pick then view.add() else local l = shown(); if view.page == "seeds" and l[1] and view.search ~= "" then view.pick, view.n, view.typed = l[1], 16, false end end; dirty = true
+        if view.pick then view.add() else local l = shown(); if view.page == "seeds" and l[1] and view.search ~= "" then view.pick, view.n, view.typed = l[1], 14, false end end; dirty = true
       end
     elseif e[1] == "term_resize" or e[1] == "monitor_resize" then screenList()
     elseif e[1] == "peripheral" or e[1] == "peripheral_detach" then
