@@ -21,7 +21,7 @@
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.22"
+local VERSION = "v1.23"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -755,7 +755,7 @@ local function updater()
       if not ok then say("Not sent: " .. tostring(err)); log("setup not sent: " .. tostring(err)) end
       drawAll()
     elseif update.ask then update.ask = nil; lookForUpdates(true); drawAll()
-    elseif os.clock() >= at then at = os.clock() + 1800
+    elseif os.clock() >= at then at = os.clock() + 300
       local had = update.stockkeep or update.seedmaker
       lookForUpdates(); if had ~= (update.stockkeep or update.seedmaker) then drawAll() end end
     sleep(0.5)
@@ -940,7 +940,7 @@ local CASTLE = {
   { "minecraft:polished_andesite", 50 }, { "minecraft:deepslate_tile_slab", 48 }, { "minecraft:deepslate_brick_stairs", 17 }, { "minecraft:beacon", 4 },
 }
 local CHISEL = { ["rechiseled:gold_block_smooth_stairs"] = true, ["rechiseled:gold_block_smooth_slab"] = true }
--- what every part is made of: how many come out, then what goes in (stairs and slabs as a stonecutter makes them)
+-- what every part is made of: how many come out, then what goes in (most stairs and slabs as a stonecutter makes them)
 local MADE = {
   ["minecraft:quartz_bricks"] = { 4, { "minecraft:quartz_block", 4 } }, ["minecraft:quartz_pillar"] = { 2, { "minecraft:quartz_block", 2 } },
   ["minecraft:quartz_stairs"] = { 1, { "minecraft:quartz_block", 1 } }, ["minecraft:quartz_slab"] = { 2, { "minecraft:quartz_block", 1 } },
@@ -949,7 +949,7 @@ local MADE = {
   ["minecraft:gold_block"] = { 1, { "minecraft:gold_ingot", 9 } },
   ["rechiseled:gold_block_smooth_stairs"] = { 1, { "minecraft:gold_block", 1 } }, ["rechiseled:gold_block_smooth_slab"] = { 2, { "minecraft:gold_block", 1 } },
   ["minecraft:deepslate_tiles"] = { 1, { "minecraft:cobbled_deepslate", 1 } }, ["minecraft:deepslate_bricks"] = { 1, { "minecraft:cobbled_deepslate", 1 } },
-  ["minecraft:deepslate_tile_stairs"] = { 1, { "minecraft:cobbled_deepslate", 1 } }, ["minecraft:deepslate_tile_slab"] = { 2, { "minecraft:cobbled_deepslate", 1 } },
+  ["minecraft:deepslate_tile_stairs"] = { 4, { "minecraft:deepslate_tiles", 6 } }, ["minecraft:deepslate_tile_slab"] = { 2, { "minecraft:cobbled_deepslate", 1 } },
   ["minecraft:deepslate_brick_stairs"] = { 1, { "minecraft:cobbled_deepslate", 1 } },
   ["minecraft:stone_bricks"] = { 4, { "minecraft:stone", 4 } }, ["minecraft:stone"] = { 1, { "minecraft:cobblestone", 1 } },
   ["minecraft:glowstone"] = { 1, { "minecraft:glowstone_dust", 4 } },
@@ -969,6 +969,27 @@ local function craftable(id) for _, it in pairs(can) do if it.name == id and not
 local function lowest(keep) return keep - math.max(1, math.min(256, math.floor(keep / 4))) + 1 end
 local function keepFor(need) local k = need; while lowest(k) < need do k = k + 1 end return k end
 local function enough(row, need) return row and (row.how == "all" or row.how == "craft" and lowest(row.keep) >= need) end
+-- takes n of something out of pool, making what isn't there; false when the materials run out
+local function takeFrom(pool, id, n)
+  local got = math.min(n, pool[id] or 0)
+  pool[id], n = (pool[id] or 0) - got, n - got
+  if n <= 0 then return true end
+  local r = MADE[id]; if not r then return false end
+  local times = math.ceil(n / r[1])
+  for i = 2, #r do if not takeFrom(pool, r[i][1], times * r[i][2]) then return false end end
+  pool[id] = pool[id] + times * r[1] - n
+  return true
+end
+-- the most of something out of this pool: what is there plus what can still be made
+local function mostOf(pool, id, limit)
+  local lo, hi = pool[id] or 0, limit or 1e7
+  while lo < hi do
+    local mid, copy = math.ceil((lo + hi) / 2), {}
+    for k, v in pairs(pool) do copy[k] = v end
+    if takeFrom(copy, id, mid) then lo = mid else hi = mid - 1 end
+  end
+  return lo
+end
 local function castleNeeds()
   local have, need, rows, order, seen = {}, {}, {}, {}, {}
   for _, l in ipairs({ can or {}, all or {} }) do   -- the full list wins; both have the same totals
@@ -984,27 +1005,29 @@ local function castleNeeds()
     local r, miss = MADE[id], (need[id] or 0) - (have[id] or 0)
     if r and miss > 0 then local times = math.ceil(miss / r[1]); for i = 2, #r do need[r[i][1]] = (need[r[i][1]] or 0) + times * r[i][2] end end
   end
-  local sum, got, some = 0, 0, false
+  local sum, made, got, some, small, shared = 0, 0, 0, false, {}, {}
+  for _, id in ipairs(order) do small[id], shared[id] = have[id] or 0, have[id] or 0 end
   rows[1] = "BLOCKS"
   for _, f in ipairs(CASTLE) do
     local h = have[f[1]] or 0
-    sum, got = sum + f[2], got + math.min(f[2], h)
-    rows[#rows + 1] = { id = f[1], need = f[2], have = h, block = true }
+    local n = mostOf(shared, f[1], math.max(f[2], h)); n = math.min(n, f[2]); takeFrom(shared, f[1], n)   -- for the total no material counts twice
+    sum, made, got = sum + f[2], made + math.min(f[2], h), got + n
+    rows[#rows + 1] = { id = f[1], need = f[2], have = h, can = mostOf(small, f[1]), block = true }
   end
   rows[#rows + 1] = "RAW MATERIALS FOR WHAT'S MISSING"
   for _, id in ipairs(RAW) do if (need[id] or 0) > 0 then rows[#rows + 1] = { id = id, need = need[id], have = have[id] or 0 }; some = true end end
   if not some then rows[#rows] = nil end
-  return rows, sum, got
+  return rows, sum, got, made
 end
 function drawCastle(m, name, w, h, hits)
   if not all then put(m, 2, 4, fit("Counting the ME, this takes a moment.", w - 2), C.yellow); return end
-  local list, sum, got = castleNeeds()
+  local list, sum, got, made = castleNeeds()
   local rows = h - 5
   local pages = math.max(1, math.ceil(#list / rows))
   local page = math.max(1, math.min(ui.page[name] or 1, pages))
   ui.page[name], ui.rows[name] = page, rows
   local done = math.floor(got / sum * 100)
-  local text = done .. "% ready: " .. commas(got) .. " of " .. commas(sum) .. " blocks"
+  local text = done .. "% ready: " .. commas(got) .. " of " .. commas(sum) .. " blocks" .. (w >= 66 and made < got and ", " .. commas(made) .. " made" or "")
   put(m, 2, 3, fit(text, w - 2), C.yellow)
   if w - #text > 16 then bar(m, #text + 4, 3, math.min(40, w - #text - 5), got / sum, C.lime) end
   local wide = w >= 52                                     -- room for the craft buttons?
@@ -1023,12 +1046,12 @@ function drawCastle(m, name, w, h, hits)
       rowBg = C.blue; band(m, y, w); put(m, 2, y, fit(l, e1 - 7), C.yellow); num(e1, y, "NEED"); num(e2, y, "HAVE"); num(e3, y, "SHORT")
     else
       stripe(m, i, y, w)
-      local short = l.need - l.have
-      put(m, 2, y, title(l)); num(e1, y, commas(l.need)); num(e2, y, l.have > 99999 and w < 66 and compact(l.have) or commas(l.have), C.lightBlue)
+      local have = l.can or l.have; local short = l.need - have
+      put(m, 2, y, title(l)); num(e1, y, commas(l.need)); num(e2, y, have > 99999 and w < 66 and compact(have) or commas(have), C.lightBlue)
       num(e3, y, short > 0 and commas(short) or "ok", short > 0 and C.red or C.lime)
       if l.block then
         hits[#hits + 1] = { x1 = 1, x2 = w, y = y, action = "castle!", e = l }
-        if wide and short > 0 then
+        if wide and l.need > l.have then
           local it = craftable(l.id)
           if CHISEL[l.id] then put(m, e3 + 3, y, "use chisel", C.orange)
           elseif not it then put(m, e3 + 3, y, "no pattern", C.orange)
@@ -1041,7 +1064,7 @@ function drawCastle(m, name, w, h, hits)
   rowBg = nil
   local x = 2
   if pages > 1 then button(m, hits, 2, h, " < ", C.gray, "prev"); put(m, 6, h, page .. "/" .. pages); button(m, hits, 12, h, " > ", C.gray, "next"); x = 17 end
-  if w - x > 10 then put(m, x, h, fit(w < 70 and "Tap a block to craft it" or "Tap a block to craft what's missing. Reactor not included.", w - x), C.lightGray) end
+  if w - x > 10 then put(m, x, h, fit(w < 70 and "Tap a block to craft it" or "HAVE counts what you can still make; blocks share materials. Tap to craft.", w - x), C.lightGray) end
 end
 local function draw(name, m)
   local w, h = m.getSize()
