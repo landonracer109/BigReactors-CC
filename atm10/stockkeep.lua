@@ -12,13 +12,14 @@
 -- Tap an item's name on any page for its own page: a graph of the last hour and quick amounts.
 -- A row is "craft" (kept at its amount), "all" (crafted for as long as the ME has the stuff for it, like
 -- turning every essence into its item) or "reserve" (never crafted; a craft that would
--- take it below its amount is cancelled). Typing on the computer searches the Add page.
+-- take it below its amount is cancelled). Typing on the computer searches the Stock, Add and
+-- Seeds pages; the red x beside the search clears it.
 -- UPDATE at the top right appears when GitHub has a newer version; it updates the seed maker too.
 -- "Report" on the Home page saves what the ME holds, its patterns, CPUs, your list and the seed
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.20"
+local VERSION = "v1.21"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -424,6 +425,12 @@ local function button(m, hits, x, y, text, bg, action, e, fg)
   put(m, x, y, text, fg or C.white, bg)
   hits[#hits + 1] = { x1 = x, x2 = x + #text - 1, y = y, action = action, e = e }
 end
+local function searchBox(m, hits, x, y, w)  -- what was typed, with an x to clear it
+  if w - x < 8 then return end               -- no room (Add on a very narrow monitor)
+  if ui.search == "" then return put(m, x, y, fit(w - x < 28 and "Type to search" or "Type on the computer to search", w - x), C.lightGray) end
+  button(m, hits, x, y, " x ", C.red, "searchclear")
+  put(m, x + 4, y, fit("Search: " .. ui.search, w - x - 4), C.yellow)
+end
 local function counts()
   local ok, craft, bad, low = 0, 0, 0, {}
   for _, e in ipairs(LIST) do
@@ -438,10 +445,14 @@ local function counts()
   return ok, craft, bad, low
 end
 
+local function found(it)                  -- does it match what was typed?
+  local find = ui.search:lower()
+  return find == "" or it.label:lower():find(find, 1, true) or it.name:find(find, 1, true)
+end
 local function rowsFor(mode)
   local list = {}
   if mode == "stock" then
-    for _, e in ipairs(LIST) do list[#list + 1] = e end
+    for _, e in ipairs(LIST) do if found(e) then list[#list + 1] = e end end
   elseif mode == "trends" then
     for key, it in pairs(all or {}) do
       local r = rate(key)
@@ -451,9 +462,8 @@ local function rowsFor(mode)
       if math.abs(a.rate) ~= math.abs(b.rate) then return math.abs(a.rate) > math.abs(b.rate) end return a.key < b.key end)
     return list
   else
-    local find = ui.search:lower()
     for key, it in pairs(mode == "addall" and all or mode == "add" and can or {}) do
-      if not byKey[key] and (find == "" or it.label:lower():find(find, 1, true) or it.name:find(find, 1, true)) then
+      if not byKey[key] and found(it) then
         list[#list + 1] = it
       end
     end
@@ -909,7 +919,7 @@ function drawSeeds(m, name, w, h, hits, mode)
   button(m, hits, 2, h, " < ", C.gray, "prev"); put(m, 6, h, page .. "/" .. pages); button(m, hits, 12, h, " > ", C.gray, "next")
   if mode == "seeds" then
     button(m, hits, 16, h, " Queue " .. commas(left) .. todo .. " ", C.green, "seedqueue")
-    if w > 48 then put(m, 32, h, fit(ui.search ~= "" and "Search: " .. ui.search or "Type to search", w - 32), C.lightGray) end
+    if w > 48 then searchBox(m, hits, 32, h, w) end
   else
     button(m, hits, 16, h, " All seeds ", C.green, "seeds")
     button(m, hits, 28, h, " Clear ", C.gray, "seedcmd", { what = "clear" })
@@ -1040,7 +1050,7 @@ local function draw(name, m)
     put(m, 2, 3, (wide or nw < 22) and "ITEM" or "ITEM (tap to change)", C.white, C.gray)
     if wide then put(m, cHave - 9, 3, "HOW", C.white, C.gray) end
     put(m, cHave, 3, "HAVE / KEEP", C.white, C.gray); put(m, w - sw + 1, 3, "STATUS", C.white, C.gray)
-    if #list == 0 then put(m, 2, 5, fit("Your list is empty. Tap Add at the top and pick items.", w - 2), C.yellow) end
+    if #list == 0 then put(m, 2, 5, fit(#LIST > 0 and "Nothing on your list matches the search." or "Your list is empty. Tap Add at the top and pick items.", w - 2), C.yellow) end
     for i = 1, math.min(rows, #list - from) do
       local e, y = list[from + i], 3 + i
       local s = st(e)
@@ -1088,8 +1098,8 @@ local function draw(name, m)
   button(m, hits, 15, h, "  >  ", C.gray, "next")
   if mode == "add" or mode == "addall" then
     button(m, hits, 22, h, mode == "add" and " Craftable " or " All items ", C.green, "which")
-    put(m, 35, h, fit(ui.search ~= "" and ("Search: " .. ui.search) or w < 66 and "Type to search" or "Type on the computer to search", w - 35), C.lightGray)
-  end
+    searchBox(m, hits, 35, h, w)
+  elseif mode == "stock" then searchBox(m, hits, 22, h, w) end
 end
 
 local function drawTerm()
@@ -1106,7 +1116,7 @@ local function drawTerm()
       put(term, 2, 4 + i, fit(low[i].label, math.floor(w / 2) - 2)); put(term, math.floor(w / 2) + 1, 4 + i, fit(st(low[i]).text or "", math.floor(w / 2)), st(low[i]).col)
     end
   end
-  put(term, 2, h - 1, "Search Add and Seeds: " .. ui.search .. "_", C.white)
+  put(term, 2, h - 1, "Search: " .. ui.search .. "_", C.white)
   put(term, 2, h, fit(peripheral.find("monitor") and "Type to search. Hold Ctrl+T to stop." or "Attach an Advanced Monitor for the dashboard.", w - 2), C.lightGray)
 end
 
@@ -1143,6 +1153,7 @@ local function touch(name, x, y)
         if (a == "trends" or a == "fields") and needAll() and not all then say("Counting the ME, this takes a moment.") end
       elseif a == "which" then
         ui.mode[name], ui.page[name] = ui.mode[name] == "add" and "addall" or "add", 1; save(UI_FILE, ui.mode)
+      elseif a == "searchclear" then ui.search = ""; for n in pairs(ui.page) do ui.page[n] = 1 end
       elseif a == "prev" then ui.page[name] = math.max(1, (ui.page[name] or 1) - 1)
       elseif a == "next" then ui.page[name] = (ui.page[name] or 1) + 1
       elseif a == "pick" then
