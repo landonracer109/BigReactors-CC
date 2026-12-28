@@ -8,7 +8,7 @@
 --   Seeds   orders Mystical Agriculture seeds from the seed maker at the infusion altar (another
 --           computer): both need a wireless modem, or be on the same wired modems. Seeds you have
 --           planted leave the list for the Planted tab: by themselves once their essence shows up in
---           the ME, or with the Planted button on the seed's page
+--           the ME, or with the Planted button on the seed's page. Augments are on their own tab
 --   Castle  every block the castle takes: need / have / short, and what the missing ones are made of.
 --           Tap a row to craft what is missing (it goes on your Stock list)
 -- Tap an item's name on any page for its own page: a graph of the last hour and quick amounts.
@@ -21,7 +21,7 @@
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.23"
+local VERSION = "v1.24"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -601,6 +601,7 @@ end
 local PROTO = "seedmaker"
 local TIER = { C.yellow, C.lime, C.orange, C.lightBlue, C.red, C.purple, C.cyan }
 local seeds = { heardAt = -1e9, send = {}, pick = {}, amount = {}, group = {} }   -- list, n, state come from the altar
+local function seedName(s) return s[2] .. (s[8] and " Augment" or " Seeds") end
 local function seedsUp() return seeds.list and os.clock() - seeds.heardAt < 30 end
 local lastSeq = 0
 local function seedCmd(t)
@@ -767,16 +768,16 @@ end
 local function seedRadio()
   openModems()
   while true do
-    if not seeds.id then rednet.broadcast({ type = "hello" }, PROTO)
-    elseif not seedsUp() then rednet.send(seeds.id, { type = "hello" }, PROTO) end
+    if not seeds.id then rednet.broadcast({ type = "hello", aug = true }, PROTO)
+    elseif not seedsUp() then rednet.send(seeds.id, { type = "hello", aug = true }, PROTO) end
     local c = seeds.send[1]
     if c and os.clock() > c.till then seeds.send = {}; say("The seed maker didn't answer. Is it on and in range?")
     elseif c and seeds.id then rednet.send(seeds.id, c, PROTO) end
     sleep(2)
   end
 end
-local GROUPS = { "Materials", "Mob drops", "Other" }
-local PLANTED = 4                           -- the tab with the seeds that are already in the ground
+local GROUPS = { "Materials", "Mob drops", "Other", "Augments" }
+local PLANTED = 5                           -- the tab with the seeds that are already in the ground
 local function seedRows(group)
   local a, b, find = {}, {}, ui.search:lower()
   for i, s in ipairs(seeds.list) do
@@ -827,38 +828,41 @@ function drawSeeds(m, name, w, h, hits, mode)
   local pick = mode == "seeds" and seeds.pick[name]
   local s = pick and seeds.list[pick]
   if s then
-    local n = seeds.amount[name] or FIELD_SEEDS
-    button(m, hits, 2, 3, " < Back ", C.gray, "seedback"); put(m, 12, 3, fit(s[2] .. " Seeds", w - 13), TIER[s[3]])
+    local n = seeds.amount[name] or s[8] and 1 or FIELD_SEEDS
+    local takes = s[8] or s[6] and { { s[4], 4 }, { s[5], 4 }, { s[6], 1 } } or { { s[4], 8 }, { s[5], 1 } }
+    local low = math.max(0, #takes - 3)                -- an augment can take one thing more
+    button(m, hits, 2, 3, " < Back ", C.gray, "seedback"); put(m, 12, 3, fit(seedName(s), w - 13), TIER[s[3]])
     local v = seeds.n and seeds.n[pick]
     local lacks, maybe, crafts
-    for k, each in ipairs(s[6] and { 4, 4, 1 } or { 8, 1 }) do
+    for k, part in ipairs(takes) do
+      local each, by = part[2], part[3] and "makes " or "ME crafts "    -- the altar makes the lower augment itself
       local t, col = "...", C.lightGray
       local r = v and seeds.parts[v[k + 2]]
       if r then
         local verdict, why = judge(r, each * n)
         t, col = "have " .. compact(r[1]), C.lime
         if verdict == "short" then t, col = "MISSING " .. commas(each * n - math.max(r[1], r[3])), C.red; lacks = lacks or why
-        elseif verdict == "maybe" then t, col, maybe = "ME crafts " .. commas(each * n - r[1]), C.yellow, true
-        elseif verdict == "craft" then t, col, crafts = "ME crafts " .. commas(each * n - r[1]), C.lime, true end
+        elseif verdict == "maybe" then t, col, maybe = by .. commas(each * n - r[1]), C.yellow, true
+        elseif verdict == "craft" then t, col, crafts = by .. commas(each * n - r[1]), C.lime, true end
       end
-      put(m, 2, 4 + k, fit(commas(each * n) .. " x " .. s[3 + k], w - #t - 3)); put(m, w - #t, 4 + k, t, col)
+      put(m, 2, 4 + k, fit(commas(each * n) .. " x " .. part[1], w - #t - 3)); put(m, w - #t, 4 + k, t, col)
     end
     local t, col = "Ready: everything is in the ME.", C.lime
     if not v then t, col = "Looking in the ME...", C.lightGray
     elseif lacks then
       t, col = "Not enough: " .. commas(v[1]) .. " of " .. commas(n) .. " possible now.", C.red
-      put(m, 2, 9, fit("Short " .. commas(lacks[1]) .. " " .. lacks[2] .. (lacks[3] and " (no pattern)" or ""), w - 2), C.orange)
+      put(m, 2, 9 + low, fit("Short " .. commas(lacks[1]) .. " " .. lacks[2] .. (lacks[3] and " (no pattern)" or ""), w - 2), C.orange)
     elseif maybe then t, col = "OK if the ME can craft the yellow.", C.yellow
     elseif crafts then t = "Ready: the ME can craft the rest." end
-    put(m, 2, 8, fit(t, w - 2), col)
-    put(m, 2, 10, "How many?", C.lightGray); put(m, 13, 10, commas(n), C.yellow)
+    put(m, 2, 8 + low, fit(t, w - 2), col)
+    put(m, 2, 10 + low, "How many?", C.lightGray); put(m, 13, 10 + low, commas(n), C.yellow)
     local x = 2
     for _, d in ipairs({ -16, -4, -1, 1, 4, 16 }) do local t = " " .. (d > 0 and "+" or "") .. d .. " "; button(m, hits, x, 12, t, C.gray, "seedamount", n + d); x = x + #t + 1 end
     x = 2
-    for _, d in ipairs({ 6, 8, 14, 16, 28, 64 }) do local t = " " .. d .. " "; button(m, hits, x, 14, t, d == n and C.green or C.blue, "seedamount", d); x = x + #t + 1 end
+    for _, d in ipairs(s[8] and { 1, 2, 3, 4, 8, 16 } or { 6, 8, 14, 16, 28, 64 }) do local t = " " .. d .. " "; button(m, hits, x, 14, t, d == n and C.green or C.blue, "seedamount", d); x = x + #t + 1 end
     button(m, hits, 2, 16, "   Make " .. commas(n) .. "   ", C.lime, "seedmake", pick, C.black)
     local down = planted[seeds.list[pick][1]] == true
-    button(m, hits, 21, 16, w >= 34 and (down and " Not planted " or " Planted ") or down and " Unplant" or " Planted", down and C.gray or C.green, "seedplanted", pick)
+    if not s[8] then button(m, hits, 21, 16, w >= 34 and (down and " Not planted " or " Planted ") or down and " Unplant" or " Planted", down and C.gray or C.green, "seedplanted", pick) end
     if h >= 18 then put(m, 2, 18, fit("Items your seed queue needs are not counted.", w - 2), C.gray) end
     return
   end
@@ -878,7 +882,7 @@ function drawSeeds(m, name, w, h, hits, mode)
     for _, l in ipairs(seeds.list) do if planted[l[1]] == true then down = down + 1 end end
     for g = 0, PLANTED do
       local t = " " .. (g == 0 and "All" or g == PLANTED and "Planted " .. down or GROUPS[g]) .. " "
-      if w < 48 then t = ({ [0] = " All ", " Mats ", " Mobs ", " Etc ", " Planted" })[g] end
+      if w < 57 then t = ({ [0] = " All ", " Mats ", " Mobs ", " Etc ", " Augs ", w < 48 and " Planted" or " Planted " .. down .. " " })[g] end
       button(m, hits, x, 3, t, g == group and C.green or C.gray, "seedgroup", g); x = x + #t
     end
     if #list == 0 then
@@ -912,7 +916,7 @@ function drawSeeds(m, name, w, h, hits, mode)
       local o, y = list[from + i], 2 + i * 2
       local t = commas(o[3]) .. "/" .. commas(o[4])
       stripe(m, i, y, w, 2)
-      put(m, 2, y, fit(o[2] .. " Seeds", w - #t - 8), TIER[o[7]]); put(m, w - 4 - #t, y, t, o[3] >= o[4] and C.lime or C.white)
+      put(m, 2, y, fit(seedName({ [2] = o[2], [8] = o[8] }), w - #t - 8), TIER[o[7]]); put(m, w - 4 - #t, y, t, o[3] >= o[4] and C.lime or C.white)
       button(m, hits, w - 3, y, " x ", C.red, "seedcmd", { what = "remove", uid = o[1] })
       put(m, 3, y + 1, fit(o[5], w - 4), o[3] >= o[4] and C.lime or o[6] and C.orange or C.lightGray)
     end
@@ -932,8 +936,8 @@ end
 -- The castle: every block it takes, the bigger rooms below included, the reactor not (that is built by hand).
 -- Counted by "Baco base/castle/model.js" (bill); change it there first.
 local CASTLE = {
-  { "minecraft:quartz_bricks", 40381 }, { "minecraft:deepslate_tiles", 32964 }, { "minecraft:stone_bricks", 23992 }, { "minecraft:smooth_quartz", 15302 },
-  { "minecraft:quartz_pillar", 14600 }, { "minecraft:gold_block", 9357 }, { "minecraft:deepslate_bricks", 5180 }, { "minecraft:glowstone", 5171 },
+  { "minecraft:quartz_bricks", 40381 }, { "minecraft:deepslate_tiles", 33225 }, { "minecraft:stone_bricks", 23992 }, { "minecraft:smooth_quartz", 15302 },
+  { "minecraft:quartz_pillar", 14600 }, { "minecraft:gold_block", 9359 }, { "minecraft:deepslate_bricks", 5181 }, { "minecraft:glowstone", 5198 },
   { "minecraft:yellow_stained_glass", 2916 }, { "rechiseled:gold_block_smooth_stairs", 2368 }, { "minecraft:orange_stained_glass", 1380 },
   { "minecraft:deepslate_tile_stairs", 1328 }, { "regions_unexplored:larch_planks", 1180 }, { "minecraft:glass", 980 }, { "minecraft:quartz_stairs", 536 },
   { "minecraft:smooth_quartz_slab", 439 }, { "minecraft:iron_bars", 317 }, { "rechiseled:gold_block_smooth_slab", 316 }, { "minecraft:quartz_slab", 104 },
@@ -1232,7 +1236,7 @@ local function touch(name, x, y)
         log("added " .. e.label .. " (" .. row.how .. " " .. row.keep .. ")")
       elseif a == "name" then
         ui.back[name], ui.item[name], ui.mode[name] = ui.mode[name] or "home", e.key, "item"
-      elseif a == "seedpick" then seeds.pick[name], seeds.amount[name] = e, FIELD_SEEDS; seedCmd({ what = "look" })
+      elseif a == "seedpick" then seeds.pick[name], seeds.amount[name] = e, seeds.list[e][8] and 1 or FIELD_SEEDS; seedCmd({ what = "look" })
       elseif a == "update" or a == "lookup" or a == "send" then update.ask = a; say(a == "update" and "Updating..." or a == "send" and "Sending..." or "Looking for a new version...")
       elseif a == "castle!" then
         local it = craftable(e.id)
@@ -1252,7 +1256,7 @@ local function touch(name, x, y)
       elseif a == "seedamount" then seeds.amount[name] = math.max(1, math.min(9999, e))
       elseif a == "seedmake" then
         seedCmd({ what = "add", id = seeds.list[e][1], n = seeds.amount[name] or FIELD_SEEDS })
-        say(commas(seeds.amount[name] or FIELD_SEEDS) .. " " .. seeds.list[e][2] .. " Seeds ordered."); seeds.pick[name] = nil
+        say(commas(seeds.amount[name] or FIELD_SEEDS) .. " " .. seedName(seeds.list[e]) .. " ordered."); seeds.pick[name] = nil
         ui.mode[name], ui.page[name] = "seedqueue", 1
       elseif a == "seedcmd" then seedCmd(e)
       elseif a == "seedforget" then
