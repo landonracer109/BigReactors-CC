@@ -9,6 +9,8 @@
 --           computer): both need a wireless modem, or be on the same wired modems. Seeds you have
 --           planted leave the list for the Planted tab: by themselves once their essence shows up in
 --           the ME, or with the Planted button on the seed's page
+--   Castle  every block the castle takes: need / have / short, and what the missing ones are made of.
+--           Tap a row to craft what is missing (it goes on your Stock list)
 -- Tap an item's name on any page for its own page: a graph of the last hour and quick amounts.
 -- A row is "craft" (kept at its amount), "all" (crafted for as long as the ME has the stuff for it, like
 -- turning every essence into its item) or "reserve" (never crafted; a craft that would
@@ -19,7 +21,7 @@
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.21"
+local VERSION = "v1.22"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -146,7 +148,7 @@ local function needAll()
   if hasReserve() then return true end
   for _, e in ipairs(LIST) do if e.how == "all" then return true end end
   for _, e in ipairs(LIST) do if online and not can[e.key] then return true end end
-  for _, m in pairs(ui.mode) do if m == "trends" or m == "addall" or m == "fields" or m == "seeds" then return true end end
+  for _, m in pairs(ui.mode) do if m == "trends" or m == "addall" or m == "castle" or m == "seeds" then return true end end
 end
 
 -- a crop's essence in the ME means it grows here (inferium comes from every crop, so it says nothing)
@@ -405,7 +407,7 @@ end
 
 --------------------------------------------------------------------------------------- the screens
 local MODES = { { "home", " Home " }, { "stock", " Stock " }, { "add", " Add " }, { "trends", " Trends " },
-                { "seeds", " Seeds " }, { "fields", " Fields " } }
+                { "seeds", " Seeds " }, { "castle", " Castle " } }
 
 local rowBg                               -- the background of the row being drawn
 local function put(m, x, y, text, fg, bg)
@@ -551,7 +553,7 @@ local function plot(m, x, y, w, h, vals, lo, hi, col)
 end
 
 local QUICK = { 64, 256, 1024, 4096, 16384, 65536 }
-local drawSeeds, drawFields, drawAll
+local drawSeeds, drawCastle, drawAll
 local update = {}                         -- newer versions found on GitHub, and what was tapped
 local function drawItem(m, name, hits, w, h)
   local key = ui.item[name]
@@ -927,63 +929,93 @@ function drawSeeds(m, name, w, h, hits, mode)
   end
 end
 
--- what the 5x5 seed fields still take: per field, and what every part is made of (out, then what goes in)
-local FIELD = { { "ae2:growth_accelerator", 10 }, { "farmingforblockheads:red_fertilizer", FIELD_SEEDS }, { "mysticalagriculture:prosperity_seed_base", FIELD_SEEDS }, { "minecraft:glowstone", 1 } }
+-- The castle: every block it takes, the bigger rooms below included, the reactor not (that is built by hand).
+-- Counted by "Baco base/castle/model.js" (bill); change it there first.
+local CASTLE = {
+  { "minecraft:quartz_bricks", 40381 }, { "minecraft:deepslate_tiles", 32964 }, { "minecraft:stone_bricks", 23992 }, { "minecraft:smooth_quartz", 15302 },
+  { "minecraft:quartz_pillar", 14600 }, { "minecraft:gold_block", 9357 }, { "minecraft:deepslate_bricks", 5180 }, { "minecraft:glowstone", 5171 },
+  { "minecraft:yellow_stained_glass", 2916 }, { "rechiseled:gold_block_smooth_stairs", 2368 }, { "minecraft:orange_stained_glass", 1380 },
+  { "minecraft:deepslate_tile_stairs", 1328 }, { "regions_unexplored:larch_planks", 1180 }, { "minecraft:glass", 980 }, { "minecraft:quartz_stairs", 536 },
+  { "minecraft:smooth_quartz_slab", 439 }, { "minecraft:iron_bars", 317 }, { "rechiseled:gold_block_smooth_slab", 316 }, { "minecraft:quartz_slab", 104 },
+  { "minecraft:polished_andesite", 50 }, { "minecraft:deepslate_tile_slab", 48 }, { "minecraft:deepslate_brick_stairs", 17 }, { "minecraft:beacon", 4 },
+}
+local CHISEL = { ["rechiseled:gold_block_smooth_stairs"] = true, ["rechiseled:gold_block_smooth_slab"] = true }
+-- what every part is made of: how many come out, then what goes in (stairs and slabs as a stonecutter makes them)
 local MADE = {
-  ["ae2:growth_accelerator"] = { 1, { "ae2:fluix_block", 1 }, { "ae2:quartz_glass", 2 }, { "ae2:fluix_glass_cable", 2 }, { "minecraft:iron_ingot", 4 } },
-  ["ae2:fluix_block"] = { 1, { "ae2:fluix_crystal", 4 } },
-  ["ae2:fluix_glass_cable"] = { 4, { "ae2:quartz_fiber", 1 }, { "ae2:fluix_crystal", 2 } },
-  ["ae2:quartz_fiber"] = { 3, { "ae2:certus_quartz_dust", 3 }, { "minecraft:glass", 6 } },
-  ["ae2:quartz_glass"] = { 4, { "ae2:certus_quartz_dust", 5 }, { "minecraft:glass", 4 } },
-  ["ae2:fluix_crystal"] = { 2, { "ae2:charged_certus_quartz_crystal", 1 }, { "minecraft:quartz", 1 }, { "minecraft:redstone", 1 } },
-  ["ae2:charged_certus_quartz_crystal"] = { 1, { "ae2:certus_quartz_crystal", 1 } },
-  ["ae2:certus_quartz_dust"] = { 1, { "ae2:certus_quartz_crystal", 1 } },
-  ["minecraft:glass"] = { 1, { "minecraft:sand", 1 } },
-  ["farmingforblockheads:red_fertilizer"] = { 4, { "minecraft:red_dye", 3 }, { "minecraft:bone_meal", 3 }, { "minecraft:gold_nugget", 2 }, { "minecraft:wheat_seeds", 1 } },
-  ["mysticalagriculture:prosperity_seed_base"] = { 1, { "mysticalagriculture:prosperity_shard", 4 }, { "minecraft:wheat_seeds", 1 } },
+  ["minecraft:quartz_bricks"] = { 4, { "minecraft:quartz_block", 4 } }, ["minecraft:quartz_pillar"] = { 2, { "minecraft:quartz_block", 2 } },
+  ["minecraft:quartz_stairs"] = { 1, { "minecraft:quartz_block", 1 } }, ["minecraft:quartz_slab"] = { 2, { "minecraft:quartz_block", 1 } },
+  ["minecraft:smooth_quartz"] = { 1, { "minecraft:quartz_block", 1 } }, ["minecraft:smooth_quartz_slab"] = { 2, { "minecraft:smooth_quartz", 1 } },
+  ["minecraft:quartz_block"] = { 1, { "minecraft:quartz", 4 } },
+  ["minecraft:gold_block"] = { 1, { "minecraft:gold_ingot", 9 } },
+  ["rechiseled:gold_block_smooth_stairs"] = { 1, { "minecraft:gold_block", 1 } }, ["rechiseled:gold_block_smooth_slab"] = { 2, { "minecraft:gold_block", 1 } },
+  ["minecraft:deepslate_tiles"] = { 1, { "minecraft:cobbled_deepslate", 1 } }, ["minecraft:deepslate_bricks"] = { 1, { "minecraft:cobbled_deepslate", 1 } },
+  ["minecraft:deepslate_tile_stairs"] = { 1, { "minecraft:cobbled_deepslate", 1 } }, ["minecraft:deepslate_tile_slab"] = { 2, { "minecraft:cobbled_deepslate", 1 } },
+  ["minecraft:deepslate_brick_stairs"] = { 1, { "minecraft:cobbled_deepslate", 1 } },
+  ["minecraft:stone_bricks"] = { 4, { "minecraft:stone", 4 } }, ["minecraft:stone"] = { 1, { "minecraft:cobblestone", 1 } },
+  ["minecraft:glowstone"] = { 1, { "minecraft:glowstone_dust", 4 } },
+  ["minecraft:yellow_stained_glass"] = { 8, { "minecraft:glass", 8 }, { "minecraft:yellow_dye", 1 } }, ["minecraft:orange_stained_glass"] = { 8, { "minecraft:glass", 8 }, { "minecraft:orange_dye", 1 } },
+  ["minecraft:glass"] = { 1, { "minecraft:sand", 1 } }, ["minecraft:iron_bars"] = { 16, { "minecraft:iron_ingot", 6 } },
+  ["regions_unexplored:larch_planks"] = { 4, { "regions_unexplored:larch_log", 1 } }, ["minecraft:polished_andesite"] = { 1, { "minecraft:andesite", 1 } },
+  ["minecraft:beacon"] = { 1, { "minecraft:nether_star", 1 }, { "minecraft:glass", 5 }, { "minecraft:obsidian", 3 } },
 }
 -- raw things in the order they are shown
-local RAW = { "ae2:certus_quartz_crystal", "minecraft:quartz", "minecraft:redstone", "minecraft:iron_ingot", "minecraft:sand", "mysticalagriculture:prosperity_shard",
-  "minecraft:wheat_seeds", "minecraft:red_dye", "minecraft:bone_meal", "minecraft:gold_nugget" }
-local CALLED = { ["ae2:growth_accelerator"] = "AE Growth Accelerator", ["ae2:certus_quartz_crystal"] = "Certus Quartz", ["minecraft:quartz"] = "Nether Quartz" }
+local RAW = { "minecraft:quartz", "minecraft:gold_ingot", "minecraft:cobbled_deepslate", "minecraft:cobblestone", "minecraft:glowstone_dust", "minecraft:sand",
+  "regions_unexplored:larch_log", "minecraft:yellow_dye", "minecraft:orange_dye", "minecraft:iron_ingot", "minecraft:andesite", "minecraft:obsidian", "minecraft:nether_star" }
+local AS = { ["regions_unexplored:larch_wood"] = "regions_unexplored:larch_log" }     -- makes the same planks
+local CALLED = { ["minecraft:quartz"] = "Nether Quartz", ["minecraft:gold_block"] = "Block of Gold", ["rechiseled:gold_block_smooth_stairs"] = "Smooth Gold Stairs", ["rechiseled:gold_block_smooth_slab"] = "Smooth Gold Slab" }
 local function called(id) return CALLED[id] or (id:gsub("^.*:", ""):gsub("_", " "):gsub("(%a)(%a*)", function(a, b) return a:upper() .. b end)) end
-local function fieldNeeds(n)
-  local have, left, need, rows = {}, {}, {}, {}
+local function craftable(id) for _, it in pairs(can) do if it.name == id and not it.nbt then return it end end end
+-- a row is only topped up once it is well under its amount, so it has to be kept a bit above what is needed
+local function lowest(keep) return keep - math.max(1, math.min(256, math.floor(keep / 4))) + 1 end
+local function keepFor(need) local k = need; while lowest(k) < need do k = k + 1 end return k end
+local function enough(row, need) return row and (row.how == "all" or row.how == "craft" and lowest(row.keep) >= need) end
+local function castleNeeds()
+  local have, need, rows, order, seen = {}, {}, {}, {}, {}
   for _, l in ipairs({ can or {}, all or {} }) do   -- the full list wins; both have the same totals
     local sum = {}
-    for _, it in pairs(l) do sum[it.name] = (sum[it.name] or 0) + it.count end
+    for _, it in pairs(l) do local id = AS[it.name] or it.name; sum[id] = (sum[id] or 0) + it.count end
     for id, c in pairs(sum) do have[id] = c end
   end
-  for id, c in pairs(have) do left[id] = c end
   -- a part is worked out only after everything that uses it, so rounding up happens once
-  local order, seen = {}, {}
   local function visit(id) if seen[id] then return end seen[id] = true
     for i = 2, #(MADE[id] or {}) do visit(MADE[id][i][1]) end table.insert(order, 1, id) end
-  for i = #FIELD, 1, -1 do visit(FIELD[i][1]) end
-  for _, f in ipairs(FIELD) do need[f[1]] = f[2] * n end
+  for _, f in ipairs(CASTLE) do visit(f[1]); need[f[1]] = f[2] end
   for _, id in ipairs(order) do
-    local r, miss = MADE[id], (need[id] or 0) - (left[id] or 0)
+    local r, miss = MADE[id], (need[id] or 0) - (have[id] or 0)
     if r and miss > 0 then local times = math.ceil(miss / r[1]); for i = 2, #r do need[r[i][1]] = (need[r[i][1]] or 0) + times * r[i][2] end end
   end
-  rows[1] = "TO PLACE AND PLANT"
-  for _, f in ipairs(FIELD) do rows[#rows + 1] = { called(f[1]), need[f[1]], have[f[1]] or 0 } end
+  local sum, got, some = 0, 0, false
+  rows[1] = "BLOCKS"
+  for _, f in ipairs(CASTLE) do
+    local h = have[f[1]] or 0
+    sum, got = sum + f[2], got + math.min(f[2], h)
+    rows[#rows + 1] = { id = f[1], need = f[2], have = h, block = true }
+  end
   rows[#rows + 1] = "RAW MATERIALS FOR WHAT'S MISSING"
-  local some
-  for _, id in ipairs(RAW) do if (need[id] or 0) > 0 then rows[#rows + 1] = { called(id), need[id], have[id] or 0 }; some = true end end
+  for _, id in ipairs(RAW) do if (need[id] or 0) > 0 then rows[#rows + 1] = { id = id, need = need[id], have = have[id] or 0 }; some = true end end
   if not some then rows[#rows] = nil end
-  return rows
+  return rows, sum, got
 end
-function drawFields(m, name, w, h, hits)
-  local n = tonumber(ui.mode["#fields"]) or 35
-  put(m, 2, 3, "Fields to fill:", C.lightGray); put(m, 18, 3, tostring(n), C.yellow)
-  local x = 21
-  for _, d in ipairs({ -5, -1, 1, 5 }) do local t = (d > 0 and "+" or "") .. d; button(m, hits, x, 3, w >= 48 and " " .. t .. " " or t, C.gray, "fieldcount", n + d); x = x + #t + (w >= 48 and 3 or 1) end
-  if not all then put(m, 2, 5, "Counting the ME, this takes a moment.", C.yellow); return end
-  local list, rows = fieldNeeds(n), h - 5
+function drawCastle(m, name, w, h, hits)
+  if not all then put(m, 2, 4, fit("Counting the ME, this takes a moment.", w - 2), C.yellow); return end
+  local list, sum, got = castleNeeds()
+  local rows = h - 5
   local pages = math.max(1, math.ceil(#list / rows))
   local page = math.max(1, math.min(ui.page[name] or 1, pages))
   ui.page[name], ui.rows[name] = page, rows
-  local e3 = math.min(w - 1, 70); local e2 = e3 - 8; local e1 = e2 - 8     -- where the three numbers end
+  local done = math.floor(got / sum * 100)
+  local text = done .. "% ready: " .. commas(got) .. " of " .. commas(sum) .. " blocks"
+  put(m, 2, 3, fit(text, w - 2), C.yellow)
+  if w - #text > 16 then bar(m, #text + 4, 3, math.min(40, w - #text - 5), got / sum, C.lime) end
+  local wide = w >= 52                                     -- room for the craft buttons?
+  local e3 = math.min(w - 1, wide and 84 or 70) - (wide and 13 or 0); 
+  local cw = w < 66 and 8 or 9
+  local e2 = e3 - cw; local e1 = e2 - cw                   -- where the three numbers end
+  local function title(l)                                  -- shortened so stairs and slabs still look different
+    local t, room = called(l.id), e1 - #commas(l.need) - 2
+    if #t > room then t = t:gsub("Stained ", ""):gsub("Deepslate (.)", "Deep. %1") end
+    return fit(t, room)
+  end
   local function num(e, y, t, col) put(m, e - #t + 1, y, t, col) end
   for i = 1, math.min(rows, #list - (page - 1) * rows) do
     local l, y = list[(page - 1) * rows + i], 3 + i
@@ -991,14 +1023,25 @@ function drawFields(m, name, w, h, hits)
       rowBg = C.blue; band(m, y, w); put(m, 2, y, fit(l, e1 - 7), C.yellow); num(e1, y, "NEED"); num(e2, y, "HAVE"); num(e3, y, "SHORT")
     else
       stripe(m, i, y, w)
-      local short = l[2] - l[3]
-      put(m, 2, y, fit(l[1], e1 - 9)); num(e1, y, commas(l[2])); num(e2, y, l[3] > 99999 and compact(l[3]) or commas(l[3]), C.lightBlue)
+      local short = l.need - l.have
+      put(m, 2, y, title(l)); num(e1, y, commas(l.need)); num(e2, y, l.have > 99999 and w < 66 and compact(l.have) or commas(l.have), C.lightBlue)
       num(e3, y, short > 0 and commas(short) or "ok", short > 0 and C.red or C.lime)
+      if l.block then
+        hits[#hits + 1] = { x1 = 1, x2 = w, y = y, action = "castle!", e = l }
+        if wide and short > 0 then
+          local it = craftable(l.id)
+          if CHISEL[l.id] then put(m, e3 + 3, y, "use chisel", C.orange)
+          elseif not it then put(m, e3 + 3, y, "no pattern", C.orange)
+          elseif enough(byKey[it.key], l.need) then put(m, e3 + 3, y, "on list", C.lime)
+          else put(m, e3 + 3, y, " craft ", C.white, C.green) end
+        end
+      end
     end
   end
   rowBg = nil
-  if pages > 1 then button(m, hits, 2, h, " < ", C.gray, "prev"); put(m, 6, h, page .. "/" .. pages); button(m, hits, 12, h, " > ", C.gray, "next")
-  else put(m, 2, h, fit("Per field: 10 accelerators, 14 plants. Each seed's own stuff is on Seeds.", w - 2), C.gray) end
+  local x = 2
+  if pages > 1 then button(m, hits, 2, h, " < ", C.gray, "prev"); put(m, 6, h, page .. "/" .. pages); button(m, hits, 12, h, " > ", C.gray, "next"); x = 17 end
+  if w - x > 10 then put(m, x, h, fit(w < 70 and "Tap a block to craft it" or "Tap a block to craft what's missing. Reactor not included.", w - x), C.lightGray) end
 end
 local function draw(name, m)
   local w, h = m.getSize()
@@ -1031,7 +1074,7 @@ local function draw(name, m)
   end
   if mode == "item" then return drawItem(m, name, hits, w, h) end
   if mode == "home" then return drawHome(m, w, h, hits) end
-  if mode == "fields" then return drawFields(m, name, w, h, hits) end
+  if mode == "castle" then return drawCastle(m, name, w, h, hits) end
   if mode == "seeds" or mode == "seedqueue" then return drawSeeds(m, name, w, h, hits, mode) end
 
   local list, rows = rowsFor(mode), h - 4
@@ -1148,9 +1191,9 @@ local function touch(name, x, y)
       local a, e = hit.action, hit.e
       local sure = ui.confirm == e and os.clock() - ui.confirmAt < 5
       ui.confirm = nil
-      if a == "home" or a == "stock" or a == "add" or a == "trends" or a == "seeds" or a == "seedqueue" or a == "fields" then
+      if a == "home" or a == "stock" or a == "add" or a == "trends" or a == "seeds" or a == "seedqueue" or a == "castle" then
         ui.mode[name], ui.page[name], seeds.pick[name] = a, 1, nil; save(UI_FILE, ui.mode)
-        if (a == "trends" or a == "fields") and needAll() and not all then say("Counting the ME, this takes a moment.") end
+        if (a == "trends" or a == "castle") and needAll() and not all then say("Counting the ME, this takes a moment.") end
       elseif a == "which" then
         ui.mode[name], ui.page[name] = ui.mode[name] == "add" and "addall" or "add", 1; save(UI_FILE, ui.mode)
       elseif a == "searchclear" then ui.search = ""; for n in pairs(ui.page) do ui.page[n] = 1 end
@@ -1168,7 +1211,16 @@ local function touch(name, x, y)
         ui.back[name], ui.item[name], ui.mode[name] = ui.mode[name] or "home", e.key, "item"
       elseif a == "seedpick" then seeds.pick[name], seeds.amount[name] = e, FIELD_SEEDS; seedCmd({ what = "look" })
       elseif a == "update" or a == "lookup" or a == "send" then update.ask = a; say(a == "update" and "Updating..." or a == "send" and "Sending..." or "Looking for a new version...")
-      elseif a == "fieldcount" then ui.mode["#fields"] = math.max(1, math.min(36, e)); save(UI_FILE, ui.mode)
+      elseif a == "castle!" then
+        local it = craftable(e.id)
+        if not it then say(called(e.id) .. (CHISEL[e.id] and " are made by hand with the Rechiseled chisel." or ": the ME has no pattern for it."))
+        elseif e.have >= e.need then say("You have all the " .. called(e.id) .. ".")
+        elseif not enough(byKey[it.key], e.need) then
+          local row = byKey[it.key]
+          if not row then row = { key = it.key, name = it.name, nbt = it.nbt, label = it.label }; LIST[#LIST + 1] = row end
+          row.how, row.keep, row.touched = "craft", keepFor(e.need), os.clock(); state[it.key] = nil; reindex(); saveList()
+          say("Crafting " .. called(e.id) .. " up to " .. commas(e.need) .. ". It is on the Stock page now."); log("castle: " .. it.label .. " " .. row.keep)
+        else say(called(e.id) .. " is already being kept at that amount. See the Stock page.") end
       elseif a == "seedgroup" then seeds.group[name], ui.page[name] = e, 1
       elseif a == "seedplanted" then
         local l = seeds.list[e]; planted[l[1]] = planted[l[1]] ~= true; save(PLANT_FILE, planted); seeds.pick[name] = nil
@@ -1213,7 +1265,8 @@ for _, e in ipairs(load(LIST_FILE)) do
 end
 reindex()
 ui.mode = load(UI_FILE)
-for n, m in pairs(ui.mode) do if m == "item" then ui.mode[n] = "home" end end
+for n, m in pairs(ui.mode) do if m == "item" then ui.mode[n] = "home" elseif m == "fields" then ui.mode[n] = "castle" end end
+ui.mode["#fields"] = nil
 seeds.id = tonumber(load(SEED_FILE).id)
 planted = load(PLANT_FILE)
 findBridge()
