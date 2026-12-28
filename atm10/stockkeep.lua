@@ -9,6 +9,8 @@
 --           computer): both need a wireless modem, or be on the same wired modems. Seeds you have
 --           planted leave the list for the Planted tab: by themselves once their essence shows up in
 --           the ME, or with the Planted button on the seed's page. Augments are on their own tab
+--   Fusion  orders Draconic Evolution fusion crafts from the computer at the Fusion Crafting Core
+--           (its own program, fusion.lua). It shows what a craft takes and what is short first
 --   Castle  every block the castle takes: need / have / short, and what the missing ones are made of.
 --           Tap a row to craft what is missing (it goes on your Stock list)
 -- Tap an item's name on any page for its own page: a graph of the last hour and quick amounts.
@@ -16,12 +18,12 @@
 -- turning every essence into its item) or "reserve" (never crafted; a craft that would
 -- take it below its amount is cancelled). Typing on the computer searches the Stock, Add and
 -- Seeds pages; the red x beside the search clears it.
--- UPDATE at the top right appears when GitHub has a newer version; it updates the seed maker too.
+-- UPDATE at the top right appears when GitHub has a newer version; it updates the seed maker and fusion too.
 -- "Report" on the Home page saves what the ME holds, its patterns, CPUs, your list and the seed
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.24"
+local VERSION = "v1.25"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -40,7 +42,7 @@ local CFG = {
   logKeep   = 200,
 }
 local LIST_FILE, UI_FILE, LOG_FILE, SEED_FILE = "stockkeep.list", "stockkeep.pages", "stockkeep.log", "stockkeep.seeds"
-local PLANT_FILE = "stockkeep.planted"
+local PLANT_FILE, FUSE_FILE = "stockkeep.planted", "stockkeep.fusion"
 local FIELD_SEEDS = 14     -- plants in one 5x5 field (8 of one crop + 6 of another, or 14 of one)
 local LADDER = { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536,
                  131072, 262144, 524288, 1048576 }
@@ -407,7 +409,7 @@ end
 
 --------------------------------------------------------------------------------------- the screens
 local MODES = { { "home", " Home " }, { "stock", " Stock " }, { "add", " Add " }, { "trends", " Trends " },
-                { "seeds", " Seeds " }, { "castle", " Castle " } }
+                { "seeds", " Seeds " }, { "castle", " Castle " }, { "fusion", " Fusion " } }
 
 local rowBg                               -- the background of the row being drawn
 local function put(m, x, y, text, fg, bg)
@@ -553,7 +555,7 @@ local function plot(m, x, y, w, h, vals, lo, hi, col)
 end
 
 local QUICK = { 64, 256, 1024, 4096, 16384, 65536 }
-local drawSeeds, drawCastle, drawAll
+local drawSeeds, drawCastle, drawFusion, drawAll
 local update = {}                         -- newer versions found on GitHub, and what was tapped
 local function drawItem(m, name, hits, w, h)
   local key = ui.item[name]
@@ -625,7 +627,40 @@ local function seedMail(from, m)          -- true when the screens should be dra
   for _, mode in pairs(ui.mode) do if mode == "seeds" or mode == "seedqueue" then return true end end
   return false
 end
--- looks for new versions, and installs them when UPDATE is tapped: the seed maker first, then this one
+
+-- the fusion computer: the same idea, but it works out itself what an order takes
+local fusion = { proto = "fusion", heardAt = -1e9, send = {}, pick = {}, amount = {}, group = {}, plans = {} }
+local function fusionUp() return fusion.list and os.clock() - fusion.heardAt < 30 end
+local function fusionCmd(t)
+  lastSeq = math.max(lastSeq + 1, os.epoch("utc")); t.type, t.seq, t.till = "cmd", lastSeq, os.clock() + 20
+  fusion.send[#fusion.send + 1] = t
+  if fusion.id and #fusion.send == 1 then rednet.send(fusion.id, t, fusion.proto) end
+end
+local function fusionLook(name)           -- what does this many of it take?
+  local i = fusion.pick[name]
+  if i and fusion.id then rednet.send(fusion.id, { type = "look", id = fusion.list[i][1], n = fusion.amount[name] }, fusion.proto) end
+end
+local function fusionMail(from, m)        -- true when the screens should be drawn again
+  if type(m) ~= "table" or fusion.id and from ~= fusion.id then return false end
+  if m.type == "list" and type(m.list) == "table" then
+    if not fusion.id then fusion.id = from; save(FUSE_FILE, { id = from }); log("linked to the fusion computer, " .. from) end
+    if fusion.list and #fusion.list ~= #m.list then fusion.pick = {} end
+    fusion.list, fusion.groups, fusion.tiers, fusion.wired = m.list, m.groups, m.tiers, m.wired
+  elseif not fusion.id then return false
+  elseif m.type == "stock" and type(m.n) == "table" then
+    fusion.n = m.n
+    for name, mode in pairs(ui.mode) do if mode == "fusion" then fusionLook(name) end end
+  elseif m.type == "plan" and type(m.rows) == "table" then fusion.plans[m.id .. " " .. m.n] = m
+  elseif m.type == "state" and type(m.queue) == "table" then
+    fusion.state = m
+    while fusion.send[1] and fusion.send[1].seq <= (tonumber(m.ack) or 0) do table.remove(fusion.send, 1) end
+    if fusion.send[1] then rednet.send(fusion.id, fusion.send[1], fusion.proto) end
+  else return false end
+  fusion.heardAt = os.clock()
+  for _, mode in pairs(ui.mode) do if mode == "fusion" or mode == "fusionqueue" then return true end end
+  return false
+end
+-- looks for new versions, and installs them when UPDATE is tapped: the other computers first, then this one
 local function lookForUpdates(tell)
   local t, why = download("versions")
   if not t then if tell then say("No update: " .. why) end return end
@@ -633,28 +668,30 @@ local function lookForUpdates(tell)
   local theirs = seedsUp() and seeds.state and seeds.state.version
   update.stockkeep = mine and newer(mine, VERSION) and mine or nil
   update.seedmaker = its and theirs and newer(its, theirs) and its or nil
-  if tell then say((update.stockkeep or update.seedmaker) and "New version found: tap UPDATE." or "This is the newest version.") end
+  its, theirs = t:match("fusion (%S+)"), fusionUp() and fusion.state and fusion.state.version
+  update.fusion = its and theirs and newer(its, theirs) and its or nil
+  if tell then say((update.stockkeep or update.seedmaker or update.fusion) and "New version found: tap UPDATE." or "This is the newest version.") end
 end
 local function runUpdate()
   lookForUpdates(true)
-  if update.seedmaker then
-    say("Updating the seed maker..."); drawAll()
-    seedCmd({ what = "update" })
+  for _, u in ipairs({ { "seedmaker", "seed maker", seeds, seedCmd }, { "fusion", "fusion computer", fusion, fusionCmd } }) do if update[u[1]] then
+    say("Updating the " .. u[2] .. "..."); drawAll()
+    u[4]({ what = "update" })
     local t = os.clock()
     repeat
       sleep(1)
-      local s = seeds.state or {}
-      if s.version == update.seedmaker then update.seedmaker = nil
-      elseif s.oops and #seeds.send == 0 and os.clock() - t > 3 then say("Seed maker: " .. s.oops); log("seed maker update: " .. s.oops); drawAll(); sleep(4); break end
-    until not update.seedmaker or os.clock() - t > 60
-    if not update.seedmaker then log("seed maker updated") end
-  end
+      local s = u[3].state or {}
+      if s.version == update[u[1]] then update[u[1]] = nil
+      elseif s.oops and #u[3].send == 0 and os.clock() - t > 3 then say("The " .. u[2] .. ": " .. s.oops); log(u[2] .. " update: " .. s.oops); drawAll(); sleep(4); break end
+    until not update[u[1]] or os.clock() - t > 60
+    if not update[u[1]] then log(u[2] .. " updated") end
+  end end
   if update.stockkeep then
     say("Updating stockkeep, back in a moment..."); drawAll()
     local ok, why = install("stockkeep", shell and shell.getRunningProgram() or "stockkeep.lua")
     if ok then log("updated from " .. VERSION); os.reboot() end
     say("Not updated: " .. tostring(why)); log("not updated: " .. tostring(why))
-  elseif not update.seedmaker then say("Everything is up to date.") end
+  elseif not update.seedmaker and not update.fusion then say("Everything is up to date.") end
 end
 -- everything there is to know about this setup, as plain text
 local function describe()
@@ -709,6 +746,13 @@ local function describe()
     add("## seeds (id, can make, have)")
     for i, x in ipairs(seeds.list) do local v = seeds.n[i]; if v then add(x[1], v[1], v[2]) end end
   end
+  add("## fusion: " .. (fusionUp() and "on" or "not heard"), "version " .. tostring(fusion.state and fusion.state.version))
+  for _, l in ipairs(fusion.wired or {}) do add(l) end
+  dump("fusion state", fusion.state)
+  if fusion.list and fusion.n then
+    add("## fusion (id, can make, have)")
+    for i, x in ipairs(fusion.list) do local v = fusion.n[i]; if v then add(x[1], v[1], v[2]) end end
+  end
   local h = fs.open(LOG_FILE, "r")
   if h then local t = h.readAll() or ""; h.close(); add("## log"); add(t:sub(-8000)) end
   return table.concat(out, "\n"), n
@@ -757,8 +801,8 @@ local function updater()
       drawAll()
     elseif update.ask then update.ask = nil; lookForUpdates(true); drawAll()
     elseif os.clock() >= at then at = os.clock() + 300
-      local had = update.stockkeep or update.seedmaker
-      lookForUpdates(); if had ~= (update.stockkeep or update.seedmaker) then drawAll() end end
+      local had = update.stockkeep or update.seedmaker or update.fusion
+      lookForUpdates(); if had ~= (update.stockkeep or update.seedmaker or update.fusion) then drawAll() end end
     sleep(0.5)
   end
 end
@@ -773,6 +817,11 @@ local function seedRadio()
     local c = seeds.send[1]
     if c and os.clock() > c.till then seeds.send = {}; say("The seed maker didn't answer. Is it on and in range?")
     elseif c and seeds.id then rednet.send(seeds.id, c, PROTO) end
+    if not fusion.id then rednet.broadcast({ type = "hello" }, fusion.proto)
+    elseif not fusionUp() then rednet.send(fusion.id, { type = "hello" }, fusion.proto) end
+    c = fusion.send[1]
+    if c and os.clock() > c.till then fusion.send = {}; say("The fusion computer didn't answer. Is it on and in range?")
+    elseif c and fusion.id then rednet.send(fusion.id, c, fusion.proto) end
     sleep(2)
   end
 end
@@ -824,7 +873,7 @@ function drawSeeds(m, name, w, h, hits, mode)
   local todo = #seeds.send > 0 and "+" or ""
   local left = 0
   for _, o in ipairs(state.queue) do left = left + math.max(0, o[4] - o[3]) end
-  if not (ui.message and os.clock() - ui.messageAt < 12) then put(m, 2, 2, fit(state.status, w - 2), state.bad and C.red or C.lightGray) end
+  if not (ui.message and os.clock() - ui.messageAt < 12) then put(m, 2, 2, fit(state.status, w - 2 - (ui.tight or 0)), state.bad and C.red or C.lightGray) end
   local pick = mode == "seeds" and seeds.pick[name]
   local s = pick and seeds.list[pick]
   if s then
@@ -931,6 +980,113 @@ function drawSeeds(m, name, w, h, hits, mode)
     button(m, hits, 28, h, " Clear ", C.gray, "seedcmd", { what = "clear" })
     if w >= 45 then button(m, hits, 36, h, state.paused and " Resume " or " Pause ", state.paused and C.lime or C.yellow, "seedcmd", { what = "pause", on = not state.paused }, C.black) end
   end
+end
+
+------------------------------------------------------------------------------- the fusion page
+local FTIER = { C.lightBlue, C.magenta, C.orange, C.red }
+local FCOL = { lime = C.lime, yellow = C.yellow, red = C.red }
+function drawFusion(m, name, w, h, hits, mode)
+  if not fusionUp() then
+    put(m, 2, 4, fusion.list and "The fusion computer went quiet." or "No fusion computer found yet.", C.yellow)
+    for i, t in ipairs({ seeds.modem and "It is a computer right against the" or "This computer needs a wireless modem too.", "Fusion Crafting Core, running fusion.lua,",
+      "with a wireless modem, in a loaded chunk", "and within about 64 blocks (ender modem: any)." }) do put(m, 2, 5 + i, fit(t, w - 2), C.lightGray) end
+    if fusion.id then button(m, hits, 2, 11, " Look for another one ", C.gray, "fusionforget") end
+    return
+  end
+  local state = fusion.state or { queue = {}, status = "" }
+  if not (ui.message and os.clock() - ui.messageAt < 12) then put(m, 2, 2, fit(state.status, w - 2 - (ui.tight or 0)), state.bad and C.red or C.lightGray) end
+  local pick = mode == "fusion" and fusion.pick[name]
+  local r = pick and fusion.list[pick]
+  if r then
+    local n = fusion.amount[name]
+    button(m, hits, 2, 3, " < Back ", C.gray, "fusionback"); put(m, 12, 3, fit(r[2], w - 13), FTIER[r[4]])
+    local p, y = fusion.plans[r[1] .. " " .. n], 5
+    if not p then put(m, 2, y, "Looking in the ME...", C.lightGray); y = y + 1
+    else
+      for i, l in ipairs(p.rows) do
+        rowBg = i % 2 == 0 and C.brown or nil; band(m, y, w)
+        put(m, 2, y, fit(commas(l[2]) .. " x " .. l[1], w - #l[3] - 4)); put(m, w - #l[3], y, l[3], FCOL[l[4]]); y = y + 1
+      end
+      rowBg = nil; y = y + 1
+      local tierBad = p.tier and p.need > p.tier
+      local room = math.max(1, h - 6 - y - (tierBad and 1 or 0) - (p.have < p.round and 1 or 0))
+      if tierBad then put(m, 2, y, fit("Needs " .. fusion.tiers[p.need] .. " injectors. Yours are " .. fusion.tiers[p.tier] .. ".", w - 2), C.red); y = y + 1 end
+      if p.have < p.round then put(m, 2, y, fit("Needs " .. p.round .. " injectors. I see " .. p.have .. ".", w - 2), C.red); y = y + 1 end
+      if #p.short == 0 then put(m, 2, y, fit(p.maybe and "OK if the ME can craft the yellow." or "Ready: you have all it takes.", w - 2), p.maybe and C.yellow or C.lime); y = y + 1
+      else for i = 1, math.min(#p.short, room) do
+        put(m, 2, y, fit("Short " .. p.short[i] .. (i == room and #p.short > room and ", and " .. #p.short - room .. " more" or ""), w - 2), C.orange); y = y + 1 end end
+    end
+    y = math.max(y, math.min(h - 5, 14))
+    put(m, 2, y, "How many?", C.lightGray); put(m, 13, y, commas(n), C.yellow)
+    if p then local t = compact(p.power) .. " FE"; put(m, w - #t, y, t, C.lightGray) end
+    local x = 2
+    for _, k in ipairs({ 1, 2, 4, 8, 16 }) do local t = " " .. k * r[5] .. " "; button(m, hits, x, y + 1, t, k * r[5] == n and C.green or C.blue, "fusionamount", k * r[5]); x = x + #t + 1 end
+    button(m, hits, 2, y + 3, "   Make " .. commas(n) .. "   ", C.lime, "fusionmake", pick, C.black)
+    return
+  end
+  band(m, 3, w, C.gray)
+  local left = #fusion.send > 0 and "+" or ""
+  local todo = 0; for _, o in ipairs(state.queue) do todo = todo + math.max(0, o[4] - o[3]) end
+  if mode == "fusion" then
+    local across = math.max(1, math.min(3, math.floor(w / 37)))
+    local wide, rows, find = math.floor(w / across), h - 4, ui.search:lower()
+    local cols, col, last = { {} }, nil, nil
+    col = cols[1]
+    for i, x in ipairs(fusion.list) do if find == "" or x[2]:lower():find(find, 1, true) then
+      if #col >= rows or #col > 0 and x[3] ~= last and #col + 2 > rows then col, last = {}, nil; cols[#cols + 1] = col end
+      if x[3] ~= last then col[#col + 1] = fusion.groups[x[3]]; last = x[3] end
+      col[#col + 1] = i
+    end end
+    local pages = math.ceil(#cols / across)
+    local page = math.max(1, math.min(ui.page[name] or 1, pages))
+    ui.page[name], ui.rows[name] = page, rows
+    local tx = 2
+    put(m, 2, 3, "INJECTORS", C.white, C.gray); tx = 13
+    for i, t in ipairs(fusion.tiers) do t = w < 50 and t:sub(1, 4) or " " .. t .. " "
+      button(m, hits, tx, 3, t, i == state.tier and C.green or C.gray, "fusioncmd", { what = "tier", tier = i }); tx = tx + #t + 1 end
+    if #cols[1] == 0 then put(m, 2, 5, "Nothing matches the search.", C.yellow) end
+    for c = 1, across do
+      local x0, cw = (c - 1) * wide + 1, c < across and wide - 1 or w - (across - 1) * wide
+      local c1 = math.min(cw - 14, 27); local c2 = math.min(cw - 5, c1 + 10)
+      for i, at in ipairs(cols[(page - 1) * across + c] or {}) do
+        local y = 3 + i
+        if type(at) == "string" then
+          rowBg = C.blue; put(m, x0, y, (" "):rep(cw))
+          put(m, x0 + 1, y, fit(at:upper(), c1 - 2), C.yellow); put(m, x0 + c1, y, "CAN MAKE"); put(m, x0 + c2, y, "HAVE")
+        else
+          local x, v = fusion.list[at], fusion.n and fusion.n[at]
+          rowBg = i % 2 == 0 and C.brown or nil; put(m, x0, y, (" "):rep(cw))
+          put(m, x0 + 1, y, fit(x[2], c1 - 2), state.tier and x[4] > state.tier and C.lightGray or FTIER[x[4]])
+          put(m, x0 + c1, y, v and compact(v[1]) or "-", v and v[1] > 0 and C.lime or C.gray); put(m, x0 + c2, y, v and compact(v[2]) or "-", v and v[2] > 0 and C.lightBlue or C.gray)
+          hits[#hits + 1] = { x1 = x0, x2 = x0 + cw - 1, y = y, action = "fusionpick", e = at }
+        end
+      end
+    end
+    rowBg = nil
+    button(m, hits, 2, h, " < ", C.gray, "prev"); put(m, 6, h, page .. "/" .. pages); button(m, hits, 12, h, " > ", C.gray, "next")
+    button(m, hits, 16, h, " Queue " .. commas(todo) .. left .. " ", C.green, "fusionqueue")
+    if w > 48 then searchBox(m, hits, 32, h, w) end
+    return
+  end
+  local list, rows = state.queue, math.floor((h - 4) / 2)
+  local pages = math.max(1, math.ceil(#list / rows))
+  local page = math.max(1, math.min(ui.page[name] or 1, pages))
+  ui.page[name], ui.rows[name] = page, rows
+  put(m, 2, 3, "FUSION QUEUE", C.white, C.gray)
+  if #list == 0 then put(m, 2, 5, "Nothing queued.", C.lightGray) end
+  for i = 1, math.min(rows, #list - (page - 1) * rows) do
+    local o, y = list[(page - 1) * rows + i], 2 + i * 2
+    local t = commas(o[3]) .. "/" .. commas(o[4])
+    stripe(m, i, y, w, 2)
+    put(m, 2, y, fit(o[2], w - #t - 8), FTIER[o[7]]); put(m, w - 4 - #t, y, t, o[3] >= o[4] and C.lime or C.white)
+    button(m, hits, w - 3, y, " x ", C.red, "fusioncmd", { what = "remove", uid = o[1] })
+    put(m, 3, y + 1, fit(o[5], w - 4), o[3] >= o[4] and C.lime or o[6] and C.orange or C.lightGray)
+  end
+  rowBg = nil
+  button(m, hits, 2, h, " < ", C.gray, "prev"); put(m, 6, h, page .. "/" .. pages); button(m, hits, 12, h, " > ", C.gray, "next")
+  button(m, hits, 16, h, " All crafts ", C.green, "fusion")
+  button(m, hits, 29, h, " Clear ", C.gray, "fusioncmd", { what = "clear" })
+  if w >= 46 then button(m, hits, 37, h, state.paused and " Resume " or " Pause ", state.paused and C.lime or C.yellow, "fusioncmd", { what = "pause", on = not state.paused }, C.black) end
 end
 
 -- The castle: every block it takes, the bigger rooms below included, the reactor not (that is built by hand).
@@ -1082,11 +1238,11 @@ local function draw(name, m)
   local x = 1
   if w >= 66 then put(m, 2, 1, "STOCKKEEP", C.yellow, C.blue); x = 13 end
   for _, t in ipairs(MODES) do if x + #t[2] - 1 <= w then
-    local on = t[1] == mode or (t[1] == "add" and mode == "addall") or (t[1] == "seeds" and mode == "seedqueue")
+    local on = t[1] == mode or (t[1] == "add" and mode == "addall") or (t[1] == "seeds" and mode == "seedqueue") or (t[1] == "fusion" and mode == "fusionqueue")
     button(m, hits, x, 1, t[2], on and C.white or C.gray, t[1], nil, on and C.black or C.white)
     x = x + #t[2] + (w >= 48 and 1 or 0)
   end end
-  local fresh = update.stockkeep or update.seedmaker
+  local fresh = update.stockkeep or update.seedmaker or update.fusion
   if w - 8 > x then
     if fresh then button(m, hits, w - 8, 1, " UPDATE ", C.lime, "update", nil, C.black)
     else button(m, hits, w - #VERSION, 1, VERSION, C.blue, "lookup", nil, C.lightBlue) end
@@ -1095,6 +1251,7 @@ local function draw(name, m)
   if not bridge then put(m, 2, 2, fit("No ME Bridge found: touch it to the computer or use wired modems", w - 2), C.red)
   elseif not online then put(m, 2, 2, fit("The ME Bridge is offline: it needs a channel and power", w - 2), C.red)
   elseif ui.message and os.clock() - ui.messageAt < 12 then put(m, 2, 2, fit(ui.message, w - 2), C.yellow) end
+  ui.tight = w - 8 <= x and fresh and 10 or 0
   if w - 8 <= x then                       -- no room at the top of a narrow monitor
     if fresh then button(m, hits, w - 8, 2, " UPDATE ", C.lime, "update", nil, C.black)
     elseif mode == "home" and not (ui.message and os.clock() - ui.messageAt < 12) then button(m, hits, w - #VERSION, 2, VERSION, C.black, "lookup", nil, C.lightBlue) end
@@ -1103,6 +1260,7 @@ local function draw(name, m)
   if mode == "home" then return drawHome(m, w, h, hits) end
   if mode == "castle" then return drawCastle(m, name, w, h, hits) end
   if mode == "seeds" or mode == "seedqueue" then return drawSeeds(m, name, w, h, hits, mode) end
+  if mode == "fusion" or mode == "fusionqueue" then return drawFusion(m, name, w, h, hits, mode) end
 
   local list, rows = rowsFor(mode), h - 4
   local pages = math.max(1, math.ceil(#list / rows))
@@ -1218,8 +1376,8 @@ local function touch(name, x, y)
       local a, e = hit.action, hit.e
       local sure = ui.confirm == e and os.clock() - ui.confirmAt < 5
       ui.confirm = nil
-      if a == "home" or a == "stock" or a == "add" or a == "trends" or a == "seeds" or a == "seedqueue" or a == "castle" then
-        ui.mode[name], ui.page[name], seeds.pick[name] = a, 1, nil; save(UI_FILE, ui.mode)
+      if a == "home" or a == "stock" or a == "add" or a == "trends" or a == "seeds" or a == "seedqueue" or a == "castle" or a == "fusion" or a == "fusionqueue" then
+        ui.mode[name], ui.page[name], seeds.pick[name], fusion.pick[name] = a, 1, nil, nil; save(UI_FILE, ui.mode)
         if (a == "trends" or a == "castle") and needAll() and not all then say("Counting the ME, this takes a moment.") end
       elseif a == "which" then
         ui.mode[name], ui.page[name] = ui.mode[name] == "add" and "addall" or "add", 1; save(UI_FILE, ui.mode)
@@ -1262,6 +1420,17 @@ local function touch(name, x, y)
       elseif a == "seedforget" then
         seeds.id, seeds.list, seeds.n, seeds.state, seeds.send = nil, nil, nil, nil, {}
         if fs.exists(SEED_FILE) then fs.delete(SEED_FILE) end
+      elseif a == "fusionpick" then fusion.pick[name], fusion.amount[name] = e, fusion.list[e][5]; fusionLook(name)
+      elseif a == "fusionamount" then fusion.amount[name] = e; fusionLook(name)
+      elseif a == "fusionback" then fusion.pick[name] = nil
+      elseif a == "fusionmake" then
+        fusionCmd({ what = "add", id = fusion.list[e][1], n = fusion.amount[name] })
+        say(fusion.amount[name] .. " " .. fusion.list[e][2] .. " ordered."); fusion.pick[name] = nil
+        ui.mode[name], ui.page[name] = "fusionqueue", 1
+      elseif a == "fusioncmd" then fusionCmd(e)
+      elseif a == "fusionforget" then
+        fusion.id, fusion.list, fusion.n, fusion.state, fusion.send = nil, nil, nil, nil, {}
+        if fs.exists(FUSE_FILE) then fs.delete(FUSE_FILE) end
       elseif a == "back" then ui.mode[name] = ui.back[name] or "home"
       elseif a == "keep" then
         e.row.keep, e.row.touched = e.n, os.clock(); st(e.row).tryAfter, st(e.row).wait = nil, nil; saveList()
@@ -1295,6 +1464,7 @@ ui.mode = load(UI_FILE)
 for n, m in pairs(ui.mode) do if m == "item" then ui.mode[n] = "home" elseif m == "fields" then ui.mode[n] = "castle" end end
 ui.mode["#fields"] = nil
 seeds.id = tonumber(load(SEED_FILE).id)
+fusion.id = tonumber(load(FUSE_FILE).id)
 planted = load(PLANT_FILE)
 findBridge()
 -- start by itself after a restart (never replaces another program's startup)
@@ -1332,7 +1502,7 @@ local function screens()
       if w and sized[a] ~= w .. "x" .. h then sized[a] = nil else redraw = false end
     elseif ev == "ae_crafting" then redraw = jobEvent(a, b, c)
     elseif ev == "peripheral" or ev == "peripheral_detach" then sized[a] = nil; findBridge(); openModems()
-    elseif ev == "rednet_message" then redraw = c == PROTO and seedMail(a, b)
+    elseif ev == "rednet_message" then redraw = c == PROTO and seedMail(a, b) or c == fusion.proto and fusionMail(a, b)
     elseif ev == "char" then
       ui.search = ui.search .. a; for n in pairs(ui.page) do ui.page[n] = 1 end
     elseif ev == "key" and a == keys.backspace then ui.search = ui.search:sub(1, -2)
