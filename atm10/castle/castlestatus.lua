@@ -1,7 +1,7 @@
 -- castlestatus: the status page of the castle crew, on an advanced monitor (6 wide and 3 high looks best).
 -- The computer stands on the last modem of the crew's row (switched on, red). With an ender modem on it as well it sees the turtles
 -- everywhere; without one only when they're home. The button starts the castle once all rooms are done.
-local V, CH = "1.1", 4471
+local V, CH = "1.2", 4471
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -51,6 +51,18 @@ local function hear(m)
   for _, k in ipairs({ "x", "y", "z" }) do m[k] = tonumber(m[k]) or 0 end
   crew = math.max(1, math.min(64, tonumber(m.crew) or crew)); if not home(m) then m.far = true end
   m.t = os.clock(); if T[m.n] and T[m.n].far then m.far = true end; T[m.n] = m
+end
+-- what I heard last is kept on disk, so a restart doesn't make me forget the ones that are out
+local savedAt = 0
+local function remember()
+  savedAt = os.clock(); local K = {}
+  for n, m in pairs(T) do K[n] = { castle = m.castle, n = n, crew = m.crew, stage = m.stage, idle = m.idle, done = m.done, of = m.of, x = m.x, y = m.y, z = m.z, msg = m.msg, far = m.far } end
+  local h = fs.open("castle.seen", "w"); if h then h.write(textutils.serialise(K)); h.close() end
+end
+if fs.exists("castle.seen") then
+  local h = fs.open("castle.seen", "r"); local K = textutils.unserialise(h.readAll()); h.close()
+  if type(K) == "table" then for _, m in pairs(K) do hear(m) end end
+  for _, m in pairs(T) do m.t = -1e9 end                   -- heard long ago: shown as out working until they say something
 end
 local function job(m) return math.max(1, math.min(5, math.floor(m.stage / 100))) end
 local function part(m) if m.idle then return 1 end return math.max(0, math.min(1, (tonumber(m.done) or 0) / math.max(1, tonumber(m.of) or 1))) end
@@ -223,7 +235,8 @@ local function news(x, y, w, known)                        -- who needs you, who
     if m and m.idle then add("home", 6, "Done, waiting for the others", C.lightBlue, n) end
   end
   table.sort(order, function(a, b) if a.rank ~= b.rank then return a.rank < b.rank end if #a.who ~= #b.who then return #a.who > #b.who end return a.i < b.i end)
-  if known == 0 then at(x, y, air and "Waiting for the turtles" or wired and "I only hear turtles that are home" or "I need a modem", C.orange); return end
+  if known == 0 then local t = air and "Nobody home right now. Turtles without an ender modem only report when they're home." or wired and "I only hear turtles that are home" or "I need a modem"
+    for i, l in ipairs(wrap(t, w)) do at(x, y + i - 1, l, C.orange) end return end
   for _, g in ipairs(order) do
     if y > H - 1 then break end
     at(x, y, " ", nil, g.colour)
@@ -296,7 +309,7 @@ if mon then term.clear(); term.setCursorPos(1, 1); print("castlestatus " .. V ..
 local timer = os.startTimer(0)
 while true do
   local e, a, b, c, d = os.pullEvent()
-  if e == "timer" and a == timer then draw(); timer = os.startTimer(2)
+  if e == "timer" and a == timer then draw(); if os.clock() - savedAt > 30 and next(T) then remember() end timer = os.startTimer(2)
   elseif e == "modem_message" then hear(d)
   elseif (e == "monitor_touch" or e == "mouse_click") and button and c >= button[2] and c <= button[4] and b >= button[1] and b <= button[3] then
     if os.clock() < confirm then confirm = 0; for _ = 1, 3 do wired.transmit(CH, CH, { castle = V, go = 5 }) end else confirm = os.clock() + 10 end
