@@ -9,7 +9,7 @@
 -- While digging I carry a trash can, if the ME has one: stone the ME has plenty of goes in there, so I needn't fly home. Ores never do.
 -- Slot 16 holds one furnace: placed, it shows me which way I'm facing. Where I am I know from my fuel: every move costs 1.
 -- Never move me by hand; to start over from home: rm deep.*  is NOT enough (it would take deep.lua too): rm deep.state  then deep <number>
-local V = "1.4"
+local V = "1.5"
 local ROOMS, PARTS, OPEN = { 54, 44, 34, 24, 4, -6, -56 }, { 54, 44, 34, 24, 4, -6, -24, -42, -56 }, { [-24] = true, [-42] = true }      -- for the digging the tall room is cut in three; no floor between those parts
 local FLOORS, CAP = ROOMS, 63
 local own, away, enter, leave                          -- my own plan (plan is the strip I'm working on)
@@ -20,46 +20,48 @@ local CHANNEL = 4471
 local DX, DZ = { [0] = -1, 0, 1, 0 }, { [0] = 0, -1, 0, 1 } -- 0 west, 1 north, 2 east, 3 south
 local NAMES = { west = 0, north = 1, east = 2, south = 3 }
 local JOBS = { "?", "digging", "drying", "building", "finishing" }
+local FILL, ROCK, COAL, FLUID, mine, st, x, y, z, f, plan, going, HX, J, wetJob, setFloors, SWAP, swapping, zone, castle, noDig, noPut, pick, save, jn, less, items, note, here, stop, wired, air, modems, told, ops, tally, tallyAt, tell, say, look, dig, put, hit, SIDE, at, face, jl, trouble, sentAt
+do
 local function set(s, t) t = t or {}; for n in s:gmatch("%S+") do t[n:find(":") and n or "minecraft:" .. n] = true end return t end
-local FILL = set("cobblestone cobbled_deepslate dirt regions_unexplored:peat_dirt")
-local ROCK = set("stone deepslate granite diorite andesite tuff calcite dirt coarse_dirt rooted_dirt clay basalt smooth_basalt dripstone_block bedrock cobblestone cobbled_deepslate obsidian sculk grass_block mud mossy_cobblestone stone_bricks deepslate_tiles glowstone regions_unexplored:peat_dirt regions_unexplored:peat_grass_block")
-local COAL = set("coal charcoal")
-local FLUID = set("water lava")
+FILL = set("cobblestone cobbled_deepslate dirt regions_unexplored:peat_dirt")
+ROCK = set("stone deepslate granite diorite andesite tuff calcite dirt coarse_dirt rooted_dirt clay basalt smooth_basalt dripstone_block bedrock cobblestone cobbled_deepslate obsidian sculk grass_block mud mossy_cobblestone stone_bricks deepslate_tiles glowstone regions_unexplored:peat_dirt regions_unexplored:peat_grass_block")
+COAL = set("coal charcoal")
+FLUID = set("water lava")
 -- what I never dig: machines, cables, chests, computers, other turtles
 local KEEP = { "^ae2:", "^appflux", "^appmek", "^extendedae", "^advanced_ae", "^megacells", "^computercraft:", "^advancedperipherals:", "^mekanism", "^bigreactors", "^pylons:", "^draconicevolution", "^powah:", "^enderio:", "^industrialforegoing:", "^torchmaster:", "^mysticalag", "^elevatorid", "^functionalstorage", "^sophisticated", "^oritech:", "^modern_industrialization", "^ironfurnaces", "^flux", "^xnet", "^pipez", "^laserio", "^immersive", "^create", "^botany", "^farmingforblockheads",
   "chest$", "barrel", "hopper", "shulker", "furnace$", "smoker$", "anvil", "beacon", "enchanting", "crafting_table", "spawner", "_bed$", "cable", "conduit", "pipe", "dispenser", "dropper", "brewing" }
-local function mine(n)
+function mine(n)
   if n:match("[^c]ore$") or n:match("^ae2:sky_stone_block") or n:match("raw_[%a_]*block$") or n:match("[^c]ore_") then return true end
   for _, p in ipairs(KEEP) do if n:match(p) then return false end end
   return true
 end
 
-local st                            -- saved: n, crew, stage (200 digging, 300.. drying in rounds, 400 building, 500 finishing), room, pass, phase, idx, try, off, skipped ...
-local x, y, z, f                    -- plot coordinates, 0 0 = north-west corner of the old rooms
-local plan                          -- za, rows, far, first, last, wall, near, B
-local going = false
-local function HX() return st.n <= 32 and st.n - 1 or 29 - st.n end      -- my home: 1 to 32 at x 0 to 31, 33 to 48 west of the ME Bridge at x -4 to -19
-local function J() return math.floor(st.stage / 100) end
-local function wetJob() return J() == 2 or J() == 3 end
-local function setFloors() FLOORS = wetJob() and PARTS or ROOMS end
+-- st                            -- saved: n, crew, stage (200 digging, 300.. drying in rounds, 400 building, 500 finishing), room, pass, phase, idx, try, off, skipped ...
+-- x, y, z, f                    -- plot coordinates, 0 0 = north-west corner of the old rooms
+-- plan                          -- za, rows, far, first, last, wall, near, B
+going = false
+function HX() return st.n <= 32 and st.n - 1 or 29 - st.n end      -- my home: 1 to 32 at x 0 to 31, 33 to 48 west of the ME Bridge at x -4 to -19
+function J() return math.floor(st.stage / 100) end
+function wetJob() return J() == 2 or J() == 3 end
+function setFloors() FLOORS = wetJob() and PARTS or ROOMS end
 -- off limits. swapping: only while I exchange one floor or ceiling block of the old rooms
-local SWAP, swapping = set("deepslate_tiles stone_bricks glowstone"), false
-local function zone(a, b, c) return a >= 0 and a < 48 and c >= 0 and c < 48 and b > 2 and b < CAP or a >= 0 and a < 48 and c >= 0 and c < 48 and b == 2 and not (st.stage >= 400) end
-local function castle(a, b, c) return b >= CAP and a > STRIPX and c > HZ end
-local function noDig(a, b, c, name) if castle(a, b, c) or b == CAP and c == HZ and a > STRIPX then return true end return zone(a, b, c) and not (swapping and SWAP[name]) end
-local function noPut(a, b, c) return castle(a, b, c) or zone(a, b, c) and not swapping end
+SWAP, swapping = set("deepslate_tiles stone_bricks glowstone"), false
+function zone(a, b, c) return a >= 0 and a < 48 and c >= 0 and c < 48 and b > 2 and b < CAP or a >= 0 and a < 48 and c >= 0 and c < 48 and b == 2 and not (st.stage >= 400) end
+function castle(a, b, c) return b >= CAP and a > STRIPX and c > HZ end
+function noDig(a, b, c, name) if castle(a, b, c) or b == CAP and c == HZ and a > STRIPX then return true end return zone(a, b, c) and not (swapping and SWAP[name]) end
+function noPut(a, b, c) return castle(a, b, c) or zone(a, b, c) and not swapping end
 
 ---------------------------------------------------------------- files
 local slotNow
-local function pick(i) if slotNow ~= i then turtle.select(i); slotNow = i end end      -- select takes a game tick, so only when it changes something
-local function save()
+function pick(i) if slotNow ~= i then turtle.select(i); slotNow = i end end      -- select takes a game tick, so only when it changes something
+function save()
   local h = fs.open("deep.new", "w"); h.write(textutils.serialize(st)); h.close()
   if fs.exists("deep.state") then fs.delete("deep.state") end
   fs.move("deep.new", "deep.state")
 end
-local jl, jn, less = nil, 0, 0
-local function items() local n = 0; for i = 1, FURN - 1 do local d = turtle.getItemDetail(i); if d then n = n + d.count + (COAL[d.name] and 4 * d.count or 0) end end return n end   -- a kind of fingerprint of what's in me
-local function note(tag, a, b, c, d)
+jl, jn, less = nil, 0, 0
+function items() local n = 0; for i = 1, FURN - 1 do local d = turtle.getItemDetail(i); if d then n = n + d.count + (COAL[d.name] and 4 * d.count or 0) end end return n end   -- a kind of fingerprint of what's in me
+function note(tag, a, b, c, d)
   if jn > 3000 then
     if jl then jl.close() end
     if fs.exists("deep.log") then if fs.exists("deep.old") then fs.delete("deep.old") end fs.move("deep.log", "deep.old") end
@@ -68,12 +70,12 @@ local function note(tag, a, b, c, d)
   jl = jl or fs.open("deep.log", "a")
   jl.writeLine(table.concat({ tag, a, b, c, d, st.stage, st.room + 100 * (st.strip or 0), st.pass, st.phase, st.idx, st.try, items() - less }, " ")); jl.flush(); jn = jn + 1
 end
-local function here() note("P", turtle.getFuelLevel(), x, y, z) end
-local function stop(t) printError(t); error("", 0) end
+function here() note("P", turtle.getFuelLevel(), x, y, z) end
+function stop(t) printError(t); error("", 0) end
 
 ---------------------------------------------------------------- talking
-local wired, air
-local function modems()
+-- wired, air
+function modems()
   wired, air = nil, nil
   for _, s in ipairs({ "bottom", "left", "right", "front", "back", "top" }) do
     if peripheral.getType(s) == "modem" then
@@ -82,7 +84,7 @@ local function modems()
     end
   end
 end
-local told, trouble, sentAt, ops = nil, nil, -1e9, nil
+told, trouble, sentAt, ops = nil, nil, -1e9, nil
 local function progress()
   if wetJob() then
     local done = (st.room - 1) * 100 + math.min(95, (st.pass - 1) * 100 / 7)
@@ -91,8 +93,8 @@ local function progress()
   end
   return st.idx, ops and #ops or 1
 end
-local tally, tallyAt = nil, -1e9          -- see further down
-local function tell(now)
+tally, tallyAt = nil, -1e9          -- see further down
+function tell(now)
   if not (wired or air) or not now and os.clock() - sentAt < 8 then return end
   sentAt = os.clock()
   local a, b = progress()
@@ -101,36 +103,39 @@ local function tell(now)
   if air then air.transmit(CHANNEL, CHANNEL, m) end
   if wired and x == HX() and y == HOME_Y and z == HZ then wired.transmit(CHANNEL, CHANNEL, m) end      -- only at home: anywhere else another turtle may be below me
 end
-local function say(t, bad)                 -- bad: somebody has to look at me
+function say(t, bad)                 -- bad: somebody has to look at me
   trouble = bad or nil
   if t ~= told then told = t; print(t); tell(true) else tell() end
 end
 
 ---------------------------------------------------------------- moving and digging
-local look = { f = turtle.inspect, u = turtle.inspectUp, d = turtle.inspectDown }
-local dig = { f = turtle.dig, u = turtle.digUp, d = turtle.digDown }
-local put = { f = turtle.place, u = turtle.placeUp, d = turtle.placeDown }
-local hit = { f = turtle.attack, u = turtle.attackUp, d = turtle.attackDown }
-local SIDE = { f = "in front of me", u = "above me", d = "below me" }
-local function at() local h = HX() - x; return (x == HX() and "" or math.abs(h) .. (h > 0 and " west, " or " east, ")) .. (z - HZ) .. " south and " .. math.abs(y - HOME_Y) .. (y >= HOME_Y and " above" or " below") .. " my home spot" end
-local function face(w)
+look = { f = turtle.inspect, u = turtle.inspectUp, d = turtle.inspectDown }
+dig = { f = turtle.dig, u = turtle.digUp, d = turtle.digDown }
+put = { f = turtle.place, u = turtle.placeUp, d = turtle.placeDown }
+hit = { f = turtle.attack, u = turtle.attackUp, d = turtle.attackDown }
+SIDE = { f = "in front of me", u = "above me", d = "below me" }
+function at() local h = HX() - x; return (x == HX() and "" or math.abs(h) .. (h > 0 and " west, " or " east, ")) .. (z - HZ) .. " south and " .. math.abs(y - HOME_Y) .. (y >= HOME_Y and " above" or " below") .. " my home spot" end
+function face(w)
   while f ~= w do
     if (f + 1) % 4 == w then turtle.turnRight(); f = (f + 1) % 4 else turtle.turnLeft(); f = (f + 3) % 4 end
   end
 end
-local function is(want, name) if type(want) == "table" then return want[name] end return want == name end
-local function find(want, keep) for i = 1, FURN - 1 do local d = turtle.getItemDetail(i); if d and is(want, d.name) and d.count > (keep or 0) then return i, d.count end end end
-local function have(want) local n = 0; for i = 1, FURN - 1 do local d = turtle.getItemDetail(i); if d and is(want, d.name) then n = n + d.count end end return n end
-local function free() local n = 0; for i = 1, FURN - 1 do if turtle.getItemCount(i) == 0 then n = n + 1 end end return n end
-local restock
-local function roomOf(h) if h > CAP then return 0 end for r, s in ipairs(FLOORS) do if h > s then return r end end return #FLOORS end
+end
+local is, find, have, free, restock, roomOf, damp, spot, fill, clear, step, toX, toZ, toY, U, VV, toU, toV, faceF, flyOut, flyHome
+do
+function is(want, name) if type(want) == "table" then return want[name] end return want == name end
+function find(want, keep) for i = 1, FURN - 1 do local d = turtle.getItemDetail(i); if d and is(want, d.name) and d.count > (keep or 0) then return i, d.count end end end
+function have(want) local n = 0; for i = 1, FURN - 1 do local d = turtle.getItemDetail(i); if d and is(want, d.name) then n = n + d.count end end return n end
+function free() local n = 0; for i = 1, FURN - 1 do if turtle.getItemCount(i) == 0 then n = n + 1 end end return n end
+-- restock
+function roomOf(h) if h > CAP then return 0 end for r, s in ipairs(FLOORS) do if h > s then return r end end return #FLOORS end
 local function found(h) local q = roomOf(h or y)
   if q > 0 and st.strip then local w = st.strip .. ":" .. q .. ";"; if not (";" .. (st.also or "")):find(";" .. w, 1, true) then st.also = (st.also or "") .. w; save() end return end
   if q > 0 and not (st.found or ""):find(" " .. q .. " ", 1, true) then st.found = (st.found or " ") .. q .. " "; save(); if os.getenv then print("WET " .. q .. " at " .. x .. " " .. y .. " " .. z) end end end   -- rooms with water, for the drying
-local function damp() found(); if not st.damp then st.damp = true; save() end end
+function damp() found(); if not st.damp then st.damp = true; save() end end
 local function wetHere() found(); if not st.wet then st.wet = true; st.damp = true; save() end end
-local function spot(s) if s == "f" then return x + DX[f], y, z + DZ[f] end return x, y + (s == "u" and 1 or -1), z end
-local function fill(s)                -- one filler block on that side
+function spot(s) if s == "f" then return x + DX[f], y, z + DZ[f] end return x, y + (s == "u" and 1 or -1), z end
+function fill(s)                -- one filler block on that side
   local i = find(FILL)
   if not i then
     if going or not wetJob() then return false end
@@ -140,7 +145,7 @@ local function fill(s)                -- one filler block on that side
   pick(i); local ok = put[s](); pick(1); return ok
 end
 -- digs that side empty; false and why when I can't. While digging the rooms, water and lava sources are plugged and dug away.
-local function clear(s)
+function clear(s)
   local plugs = 0
   for _ = 1, 60 do
     local there, b = look[s]()
@@ -163,7 +168,7 @@ local function clear(s)
   end
   return false, "falling blocks"
 end
-local function step(s)                -- one block f, u or d
+function step(s)                -- one block f, u or d
   local go = s == "f" and turtle.forward or s == "u" and turtle.up or turtle.down
   local nx, ny, nz = x, y, z
   if s == "f" then nx, nz = x + DX[f], z + DZ[f] elseif s == "u" then ny = y + 1 else ny = y - 1 end
@@ -188,30 +193,31 @@ local function step(s)                -- one block f, u or d
   x, y, z = nx, ny, nz; here()
   if was then say(was) else tell() end
 end
-local function toX(tx) while x ~= tx do face(tx < x and 0 or 2); step("f") end end
-local function toZ(tz) while z ~= tz do face(tz < z and 1 or 3); step("f") end end
-local function toY(ty) while y ~= ty do step(ty > y and "u" or "d") end end
+function toX(tx) while x ~= tx do face(tx < x and 0 or 2); step("f") end end
+function toZ(tz) while z ~= tz do face(tz < z and 1 or 3); step("f") end end
+function toY(ty) while y ~= ty do step(ty > y and "u" or "d") end end
 
 ---------------------------------------------------------------- underground my piece is 16 deep: u counts away from the old rooms, v along them
-local function U() return plan.far - x end
-local function VV() return z end
-local function toU(t) toX(plan.far - t) end
-local function toV(t) toZ(t) end
-local function faceF(w) face(({ [0] = 2, 1, 0, 3 })[w]) end   -- 0 to the far end (east), 2 away from it, 1 and 3 along
+function U() return plan.far - x end
+function VV() return z end
+function toU(t) toX(plan.far - t) end
+function toV(t) toZ(t) end
+function faceF(w) face(({ [0] = 2, 1, 0, 3 })[w]) end   -- 0 to the far end (east), 2 away from it, 1 and 3 along
 ---------------------------------------------------------------- flying: out at 100, back at 102. In one job everybody goes the same way round, so nobody meets head-on
 local function post() return STRIPX, own.za end      -- where my own column is
-local function flyOut()
+function flyOut()
   local px, pz = post()
   if x == px and z == pz then return end
   if z == HZ and x ~= px then toY(LANE); toX(px) end      -- also when a restart caught me on the way home, two higher: only at the west edge is the way south free
   if z ~= pz then toY(LANE); toZ(pz) end
 end
-local function flyHome()                    -- from my column, or somewhere on the way
+function flyHome()                    -- from my column, or somewhere on the way
   if not (x == HX() and z == HZ) then
     if z ~= HZ then toY(LANE + 2); toZ(HZ) end
     if x ~= HX() then toY(LANE + 2); toX(HX()) end
   end
   toY(HOME_Y)
+end
 end
 local function onWay() return y > CAP end
 
@@ -314,10 +320,12 @@ local function wallList(r)
   return L
 end
 local toMine
-local function leaveWall()             -- out of the old wall (or a neighbour's strip on the way there), back to my own strip before I do anything else
+local leaveWall, goHome, toShaft, pickCan, bins, dump, upgrade, askUpdate
+do
+function leaveWall()             -- out of the old wall (or a neighbour's strip on the way there), back to my own strip before I do anything else
   if y <= CAP and plan.wall ~= 99 and (z < plan.za or z > plan.za + plan.rows - 1) and x >= -1 then local r = roomOf(y); toY(math.max(FLOORS[r] + 1, math.min(y, r == #FLOORS and -8 or roomTop(r) - 2))); toZ(plan.near) end
 end
-local function goHome()               -- from anywhere in my own piece
+function goHome()               -- from anywhere in my own piece
   going = true
   if x == HX() and z == HZ and y > CAP then toY(HOME_Y); going = false; return end
   if not onWay() then
@@ -335,16 +343,16 @@ local function goHome()               -- from anywhere in my own piece
   end
   flyHome(); going = false
 end
-local function toShaft() if away() then if onWay() then flyOut() end enter() end if y > CAP or U() ~= SH or VV() ~= plan.za then if onWay() then flyOut() else toU(SH); toV(plan.za) end end end
+function toShaft() if away() then if onWay() then flyOut() end enter() end if y > CAP or U() ~= SH or VV() ~= plan.za then if onWay() then flyOut() else toU(SH); toV(plan.za) end end end
 ---------------------------------------------------------------- the trash can: only while digging. What goes in: stone the ME already has this much of (I look when I'm home)
 local CAN = "trashcans:item_trash_can"
 local ENOUGH = { cobblestone = 20000, cobbled_deepslate = 90000, dirt = 1000, ["regions_unexplored:peat_dirt"] = 1000, gravel = 3000, andesite = 6000, diorite = 6000, granite = 6000, tuff = 6000, calcite = 2000, smooth_basalt = 500, basalt = 500 }
 local drop = { u = turtle.dropUp, d = turtle.dropDown }
-local function pickCan()               -- did I leave it standing when the server stopped?
+function pickCan()               -- did I leave it standing when the server stopped?
   if find(CAN) then return true end
   for _, s in ipairs({ "d", "u" }) do local there, b = look[s](); if there and b.name == CAN then pick(1); dig[s](); return find(CAN) ~= nil end end
 end
-local function bins()                  -- at home: get one, and see what there's plenty of
+function bins()                  -- at home: get one, and see what there's plenty of
   if not wetJob() then return false end
   dock(); if not find(CAN) then take(CAN, 1) end
   if not find(CAN) then st.trash = nil; return false end
@@ -353,7 +361,7 @@ local function bins()                  -- at home: get one, and see what there's
   st.trash = {}; for k, much in pairs(ENOUGH) do k = k:find(":") and k or "minecraft:" .. k; if (n[k] or 0) >= much then st.trash[k] = true end end
   save(); return true
 end
-local function dump()
+function dump()
   if not st.trash or not pickCan() then return end
   local s; for _, q in ipairs({ "d", "u" }) do if not s and not look[q]() and not noPut(spot(q)) then s = q end end
   if not s then return end
@@ -365,7 +373,7 @@ local function dump()
   pick(1); pickCan(); here()
 end
 ---------------------------------------------------------------- the UPDATE button of the status screen: only at home, only over the wire. The new program goes on where the old one was
-local upgrade, askUpdate
+-- upgrade, askUpdate
 do
   local ME, FROM, tried = "deep", "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/", -1e9
   upgrade = function(m)
@@ -409,6 +417,7 @@ restock = function(want)              -- home and back to exactly this spot and 
   if up then toV(bv); toU(bu); toY(by); going = false; face(bf); return end
   if st.phase == "dig" and r % 2 == 1 and bv == plan.za + r and bu ~= SH then toV(bv - 1); toU(bu); toV(bv) else toV(bv); toU(bu) end
   going = false; face(bf)
+end
 end
 local function check()
   if free() <= 1 and st.phase ~= "pack" and wetJob() then dump(); if free() < 4 then restock() end end
@@ -505,11 +514,13 @@ local function mopPass(p)             -- after the walls: did water come back al
     st.idx = i + 1; here()
   end
 end
-local function nextUp(phase, pass, room, try) if room or pass then st.passN = 0; for q = 1, (room or st.room) - 1 do if q <= #FLOORS then st.passN = st.passN + #passes(q) + 1 end end st.passN = st.passN + (pass or st.pass); st.passOf = 0; for q = 1, #FLOORS do st.passOf = st.passOf + #passes(q) + 1 end end; st.phase, st.pass, st.room, st.try, st.idx = phase, pass or st.pass, room or st.room, try or 0, 0; save(); here() end
+local nextUp, useStrip, helpOut, closeUp, digging
+do
+function nextUp(phase, pass, room, try) if room or pass then st.passN = 0; for q = 1, (room or st.room) - 1 do if q <= #FLOORS then st.passN = st.passN + #passes(q) + 1 end end st.passN = st.passN + (pass or st.pass); st.passOf = 0; for q = 1, #FLOORS do st.passOf = st.passOf + #passes(q) + 1 end end; st.phase, st.pass, st.room, st.try, st.idx = phase, pass or st.pass, room or st.room, try or 0, 0; save(); here() end
 ---------------------------------------------------------------- sharing: who is done digging gets the deepest room a slow one hasn't started. The status computer decides, so two never dig in one place
 -- the strip of any turtle; the layout is the same for everybody
 local LAYOUT = "111111111111111233323333233323333111111111111111"
-local function useStrip()
+function useStrip()
   if st.strip and wetJob() then
     local z0 = -16; for i = 1, st.strip - 1 do z0 = z0 + tonumber(LAYOUT:sub(i, i)) end
     plan = { crew = own.crew, za = z0, rows = tonumber(LAYOUT:sub(st.strip, st.strip)), far = (st.strip < 16 or st.strip > 33) and 47 or -2, first = st.strip == 1, last = st.strip == #LAYOUT, wall = 99, near = 0, B = own.B }
@@ -567,19 +578,19 @@ local function roomDone()
   if onWay() then flyOut(); toY(across()) end
   st.strip = nil; useStrip(); st.phase, st.pass, st.room, st.try, st.idx, st.wet, st.damp = "close", 1, #FLOORS + 1, 0, 0, false, false; save(); here()
 end
-local function helpOut()               -- at home, done: is there a room for me? true when I got one
+function helpOut()               -- at home, done: is there a room for me? true when I got one
   local r = askBoard({ ask = "want" }); if not r or r.answer ~= "help" then return false end
   st.idle, st.strip, st.wet, st.damp, st.mops = nil, r.strip, false, false, 0; st.phase, st.pass, st.room, st.try, st.idx = "dig", 1, r.room, 0, 0
   save(); here(); useStrip(); say("Helping turtle " .. st.strip .. " with room " .. st.room); tell(true); return true
 end
-local function closeUp()
+function closeUp()
   st.phase = "close"; toShaft(); say("All dug, closing my shaft behind me")
   local function shut() local slab = y - 1 == CAP; for _, v in ipairs(ROOMS) do slab = slab or v == y - 1 end if slab then solid("d") end end
   if y > CAP then toY(CAP + 1) end; shut()
   while y <= CAP do toY(y + 1); shut() end
   goHome(); unload({})
 end
-local function digging()
+function digging()
   while st.room <= #FLOORS do
     local P = passes(st.room)
     if not st.strip and st.phase == "dig" and st.pass == 1 and st.idx == 0 and st.try == 0 and st.asked ~= st.room and not mayStart(st.room) then nextUp("dig", 1, st.room + 1)
@@ -612,6 +623,7 @@ end
 
 -- job 3: water found its way back where two of us dug at different times. In rounds, everybody waiting for everybody in between:
 -- 0 look at every spot of those rooms, 1 pack the ones that are wet with stone, 2 dig that out again; until round 0 finds nothing
+end
 local function drying()
   local what, rooms = (st.stage - 300) % 3, {}
   for n, l in (st.union or ""):gmatch("(%d+):([%d ]*)") do if math.abs(tonumber(n) - st.n) <= 1 then for q in l:gmatch("%d+") do rooms[tonumber(q)] = true end end end
@@ -725,9 +737,11 @@ end
 
 ---------------------------------------------------------------- job 5: walls, and the old rooms. No digging my way: I look before every move, remember what's in the way and go round it
 local solidAt, busyAt = {}, {}         -- what stands where (forgotten after a restart), and where I met somebody (for a few seconds)
+local way, finishing
+do
 local function key(a, b, c) return ((b + 60) * 100 + c + 20) * 100 + a + 40 end
 local function bounds(h) local r = roomOf(h); return FLOORS[r] + 1, r == #FLOORS and -8 or roomTop(r) - 2 end
-local function way(tx, ty, tz)         -- path as a string of u d w n e s, nearest first; nil when there is none
+function way(tx, ty, tz)         -- path as a string of u d w n e s, nearest first; nil when there is none
   local lo, hi = bounds(ty); local goal, start = key(tx, ty, tz), key(x, y, z)
   if start == goal then return "" end
   local now, from, seen = os.clock(), { [start] = 0 }, 0
@@ -814,7 +828,7 @@ local function swap(s, want)           -- one block of the old rooms: only tile,
   end
   return false, "it doesn't stay"
 end
-local function finishing()
+function finishing()
   if st.redo and ops[st.idx + 1] and ops[st.idx + 1][4] == "s" and (st.idx == 0 or ops[st.idx][4] ~= "s") then st.again, st.redo = st.redo .. " " .. (st.again or ""), nil; save() end
   while st.idx < #ops do
     local o, second = ops[st.idx + 1], nil
@@ -857,6 +871,7 @@ local function finishing()
 end
 
 ---------------------------------------------------------------- waiting for the others at home
+end
 local function waitForAll()           -- everybody finished this step
   st.idle = true; save(); fuelUp(2500); dock(); wired.open(CHANNEL)
   local seen, notes, also, ready, ahead, asked = { [st.n] = true }, { [st.n] = st.found or "" }, { [st.n] = st.also or "" }, 0, nil, -1e9
