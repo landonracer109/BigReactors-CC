@@ -9,7 +9,65 @@
 -- While digging I carry a trash can, if the ME has one: stone the ME has plenty of goes in there, so I needn't fly home. Ores never do.
 -- Slot 16 holds one furnace: placed, it shows me which way I'm facing. Where I am I know from my fuel: every move costs 1.
 -- Never move me by hand; to start over from home: rm deep.*  is NOT enough (it would take deep.lua too): rm deep.state  then deep <number>
-local V = "1.7"
+local V = "1.8"
+if not KEEPER then
+  local args, keep, FROM = { ... }, {}, "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/deep.lua"
+  -- stop: every move, dig and placing waits. home: at the next spot I fly home and rest there. Kept on disk, so a restart changes nothing
+  if fs.exists("deep.order") then local q = fs.open("deep.order", "r"); local w = q.readLine(); q.close(); keep.order = (w == "stop" or w == "home") and w or nil end
+  keep.hear = function(o)
+    if not keep.n then return end
+    local want = o.act == "stop" and "stop" or o.act == "home" and "home" or nil
+    if not want and type(o.on) == "table" then want = "home"; for _, n in pairs(o.on) do if n == keep.n then want = nil end end end
+    if want == keep.order then return end
+    keep.order = want; pcall(function() if want then local q = fs.open("deep.order", "w"); q.writeLine(want); q.close() elseif fs.exists("deep.order") then fs.delete("deep.order") end end)
+  end
+  keep.hold = function(what, text, each)
+    local at = -1e9
+    while keep.order == what do
+      if os.clock() - at > 20 then at = os.clock(); if keep.status then keep.status(text) end if each then each() end end
+      sleep(1)
+    end
+  end
+  local function listen()
+    local timer = os.startTimer(0)
+    while true do
+      local e, a, ch, _, m = os.pullEvent()
+      if e == "timer" and a == timer then
+        for _, s in ipairs({ "bottom", "left", "right" }) do if peripheral.getType(s) == "modem" then pcall(peripheral.call, s, "open", 4473) end end
+        timer = os.startTimer(10)
+      elseif e == "modem_message" and ch == 4473 and type(m) == "table" and type(m.order) == "table" then keep.hear(m.order) end
+    end
+  end
+  local hands = setmetatable({}, { __index = turtle })
+  for _, k in ipairs({ "forward", "back", "up", "down", "dig", "digUp", "digDown", "place", "placeUp", "placeDown" }) do
+    local act = turtle[k]; hands[k] = function(...) if keep.order == "stop" then keep.hold("stop", "Stopped by the button") end return act(...) end
+  end
+  local h = fs.open("deep.lua", "r"); local text = h.readAll(); h.close()
+  local run = assert(load(text, "@deep.lua", "t", setmetatable({ KEEPER = keep, turtle = hands }, { __index = _ENV }))); text = nil
+  local ok, e
+  parallel.waitForAny(function() ok, e = xpcall(function() run((table.unpack or unpack)(args)) end, function(e) if e == "" or e == "Terminated" then return e end return tostring(e) .. (debug and debug.traceback and "\n" .. debug.traceback() or "") end) end, listen)
+  if ok then return end
+  if e == "Terminated" then printError(e); return end
+  if e == "" then                      -- I stopped on purpose, stop() has printed why
+    while keep.tell and not args[1] do keep.tell(keep.said); sleep(20) end
+    return
+  end
+  local times, now, first = {}, os.epoch("utc") / 1000, e:match("^[^\n]*"); printError(first)
+  pcall(function()
+    if fs.exists("deep.crash") then local q = fs.open("deep.crash", "r"); for w in (q.readLine() or ""):gmatch("%d+") do if now - w < 3600 then times[#times + 1] = w end end q.close() end
+    times[#times + 1] = ("%.0f"):format(now); local q = fs.open("deep.crash", "w"); q.writeLine(table.concat(times, " ")); q.writeLine(e); q.close()
+  end)
+  if not keep.tell and #times < 3 then sleep(10); os.reboot(); return end
+  local much = #times >= 3 and 600 or 10      -- three times in an hour: every 10 minutes one more try, with a newer program if there is one
+  for _ = 1, much / 10 do if keep.tell then keep.tell("Crashed" .. (much > 10 and " " .. #times .. " times" or "") .. ": " .. first, e) end sleep(10) end
+  if much > 10 then pcall(function()
+    local r = http.get(FROM); if not r then return end
+    local t = r.readAll(); r.close(); local v = tonumber(t:match('\nlocal V = "([%d.]+)"')); if not v or v <= tonumber(V) or not load(t) then return end
+    local q = fs.open("deep.new.lua", "w"); q.write(t); q.close(); if fs.getSize("deep.new.lua") < #t then fs.delete("deep.new.lua"); return end
+    fs.delete("deep.lua"); fs.move("deep.new.lua", "deep.lua")
+  end) end
+  os.reboot(); return
+end
 local ROOMS, PARTS, OPEN = { 54, 44, 34, 24, 4, -6, -56 }, { 54, 44, 34, 24, 4, -6, -24, -42, -56 }, { [-24] = true, [-42] = true }      -- for the digging the tall room is cut in three; no floor between those parts
 local FLOORS, CAP = ROOMS, 63
 local own, away, enter, leave                          -- my own plan (plan is the strip I'm working on)
@@ -72,7 +130,7 @@ function note(tag, a, b, c, d)
   jl.writeLine(table.concat({ tag, a, b, c, d, st.stage, st.room + 100 * (st.strip or 0), st.pass, st.phase, st.idx, st.try, items() - less }, " ")); jl.flush(); jn = jn + 1
 end
 function here() note("P", turtle.getFuelLevel(), x, y, z) end
-function stop(t) printError(t); error("", 0) end
+function stop(t) KEEPER.said = t; printError(t); error("", 0) end
 
 ---------------------------------------------------------------- talking
 -- wired, air
@@ -99,10 +157,21 @@ function tell(now)
   if not (wired or air) or not now and os.clock() - sentAt < 8 then return end
   sentAt = os.clock()
   local a, b = progress()
-  local m = { union = st.union, found = st.found, castle = V, deep = true, n = st.n, crew = st.crew, stage = st.stage, idle = st.idle, done = a, of = b, x = x, y = y, z = z, fuel = turtle.getFuelLevel(), msg = told, bad = trouble, skipped = st.skipped, room = st.room, strip = st.strip, board = st.board, also = st.also }
+  local m = { union = st.union, found = st.found, castle = V, deep = true, n = st.n, crew = st.crew, stage = st.stage, idle = st.idle, done = a, of = b, x = x, y = y, z = z, fuel = turtle.getFuelLevel(), msg = told, bad = trouble, skipped = st.skipped, room = st.room, strip = st.strip, board = st.board, also = st.also, crash = KEEPER.crash, held = KEEPER.order }
   if tally and sentAt - tallyAt > 45 then tallyAt = sentAt; m.put, m.bag = tally() end
   if air then air.transmit(CHANNEL, CHANNEL, m) end
   if wired and x == HX() and y == HOME_Y and z == HZ then wired.transmit(CHANNEL, CHANNEL, m) end      -- only at home: anywhere else another turtle may be below me
+end
+KEEPER.status = function(t)             -- says it once, without forgetting what I was saying
+  local a, b = told, trouble; told, trouble = t, nil; pcall(tell, true); told, trouble = a, b
+end
+KEEPER.tell = function(t, all)         -- for the part above that catches my crashes
+  pcall(function()
+    if not st or not st.n or not st.stage then return end
+    modems(); tally, told, trouble, KEEPER.crash = nil, t, true, all or t
+    if not x and fs.exists("deep.log") then local h = fs.open("deep.log", "r"); for l in h.readLine do local a, b, c = l:match("^P %S+ (%S+) (%S+) (%S+)"); if a then x, y, z = tonumber(a), tonumber(b), tonumber(c) end end h.close() end
+    tell(true)
+  end)
 end
 function say(t, bad)                 -- bad: somebody has to look at me
   trouble = bad or nil
@@ -456,6 +525,7 @@ do
     if fs.exists(ME .. ".lua") then fs.delete(ME .. ".lua") end
     fs.move(ME .. ".new.lua", ME .. ".lua"); os.reboot()
   end
+  KEEPER.rest = function() if KEEPER.order == "home" then KEEPER.hold("home", "Resting at home", askUpdate) end end
   askUpdate = function()               -- every time I come home: a second to hear whether there's something new
     if not wired then return end
     wired.open(CHANNEL); local timer = os.startTimer(1)
@@ -466,6 +536,7 @@ do
   end
 end
 local function service(want)
+  KEEPER.rest()
   askUpdate()
   local keep = {}
   burn(6000)
@@ -486,6 +557,7 @@ restock = function(want)              -- home and back to exactly this spot and 
   going = false; face(bf)
 end
 local function check()
+  if KEEPER.order == "home" then restock() end
   if free() <= 1 and st.phase ~= "pack" and wetJob() then dump(); if free() < 4 then restock() end end
   if free() <= 1 or turtle.getFuelLevel() < 700 then
     if free() > 1 and find(COAL, 15) then burn(3000) end
@@ -740,6 +812,7 @@ local function carry()                -- what the next jobs need, as much as fit
   return N, order
 end
 local function load()
+  KEEPER.rest()
   askUpdate()
   local digs = 0; for i = st.idx + 1, math.min(#ops, st.idx + 60) do if ops[i][4] == "c" or ops[i][4] == "D" then digs = digs + 1 end end
   local N, order = carry()
@@ -790,7 +863,7 @@ local function building()
   while st.idx < #ops do
     local o = ops[st.idx + 1]; local k = kindOf(o)
     local lack = k and not find(k == "rock" and FILL or k)
-    if lack or turtle.getFuelLevel() < 700 or free() < 2 and o[4] ~= "m" or st.fresh then
+    if lack or KEEPER.order == "home" or turtle.getFuelLevel() < 700 or free() < 2 and o[4] ~= "m" or st.fresh then
       if not (x == HX() and z == HZ) then say("Going home for " .. (lack and short(k == "rock" and FILL or k) or "a break")) end
       goHome(); load(); st.fresh = nil; save()
     end
@@ -910,7 +983,7 @@ function finishing()
     end
     local k = kindOf(o)
     local lack = not find(k)
-    if lack or turtle.getFuelLevel() < 900 or free() < 2 or st.fresh then
+    if lack or KEEPER.order == "home" or turtle.getFuelLevel() < 900 or free() < 2 or st.fresh then
       if not (x == HX() and z == HZ) then say("Going home for " .. (lack and short(k) or "a break")) end
       goHome(); load(); st.fresh = nil; save()
     end
@@ -955,7 +1028,7 @@ local function waitForAll()           -- everybody finished this step
       local miss = {}; for i = 1, st.crew do if not seen[i] then miss[#miss + 1] = i end end
       if ahead then break end
       if #miss == 0 then ready = ready + 1 else ready = 0 end
-      if J() == 2 and #miss > 0 and os.clock() - asked > 10 then asked = os.clock() + math.random() * 4; if helpOut() then return end end
+      if J() == 2 and #miss > 0 and not KEEPER.order and os.clock() - asked > 10 then asked = os.clock() + math.random() * 4; if helpOut() then return end end
       if #miss > 0 then say(("My part of the %s is done. Waiting for %s"):format(JOBS[J()], #miss > 12 and #miss .. " turtles" or "turtle " .. table.concat(miss, " ")))
       end
       tell(true); timer = os.startTimer(2)
@@ -1110,7 +1183,7 @@ elseif not st then stop("Usage: deep <number>")
 elseif st.done == turtle.getFuelLevel() then print("The 5x5 is finished."); return end
 print("deep " .. V .. ", turtle " .. st.n .. " of " .. st.crew)
 modems()
-own = readPlan(); setFloors(); useStrip()
+own = readPlan(); setFloors(); useStrip(); KEEPER.n = st.n
 if not x then resume(); modems() end
 if not st.stones then
   if J() == 2 then
@@ -1133,6 +1206,7 @@ while true do
   local lists; own, lists = readPlan(); setFloors(); useStrip(); ops = not wetJob() and lists(J()) or nil
   if x == HX() and z == HZ and y == HOME_Y then dock(); gear(); if wetJob() and not st.idle and bins() then fuelUp(12000, 12000) elseif turtle.getFuelLevel() < 2500 then fuelUp(2500) end end
   if not st.idle then
+    if x == HX() and z == HZ and y == HOME_Y then KEEPER.rest() end
     if J() == 2 then digging() elseif J() == 3 then drying() elseif J() == 4 then building() else finishing() end
     if J() == 5 then break end
   end

@@ -1,6 +1,6 @@
 -- up: gives this one turtle the newest 5x5 program, wherever it is, and lets it go on where it was. For a turtle that's stuck and can't come home for the update.
 --   hold Ctrl+T until the program stops, then:  wget run https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/up.lua
-local URL, WANT = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/deep.lua", "1.7"
+local URL, WANT = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/deep.lua", "1.8"
 if not turtle or not fs.exists("deep.plan") then printError("This is not one of the 5x5 turtles."); return end
 for try = 1, 10 do
   local r = http.get(URL); local t = r and r.readAll(); if r then r.close() end

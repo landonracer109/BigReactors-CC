@@ -1,7 +1,9 @@
 -- castlestatus: the status page of the castle crew, on an advanced monitor (6 wide and 3 high looks best).
 -- The computer stands on the last modem of the crew's row (switched on, red). With an ender modem on it as well it sees the turtles
--- everywhere; without one only when they're home. The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
-local V, CH = "1.9", 4471
+-- everywhere; without one only when they're home. STOP: every turtle freezes where it is. HOME: they fly home and rest. GO: on with the work.
+-- - and +: how many of them work at the same time, the others rest at home. With the file claude.key on it, the computer sends a report every five minutes.
+-- The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
+local V, CH, ORDERS = "2.0", 4471, 4473
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -122,6 +124,7 @@ local function reply(m)
   if a.answer == "help" and new then log(m.n, "helps turtle " .. a.strip .. " with room " .. a.room) end
   a.castle, a.to, a.id = V, m.n, m.id; for _, w in pairs({ wired, air }) do w.transmit(CH + 1, CH, a) end
 end
+local CRASHED                                              -- see the reports, further down
 local function hear(m, old)
   if type(m) ~= "table" or not m.castle or type(m.n) ~= "number" or type(m.stage) ~= "number" or m.n < 1 or m.n > 64 or m.n % 1 > 0 then return end
   for _, k in ipairs({ "x", "y", "z" }) do m[k] = tonumber(m[k]) or 0 end
@@ -133,6 +136,7 @@ local function hear(m, old)
   local p, was = T[m.n], stamp(); if not old then m.hist = p and p.stage == m.stage and p.hist or {} elseif type(m.hist) ~= "table" then m.hist = {} end
   local h, d = m.hist, math.max(0, math.min(1, (tonumber(m.done) or 0) / math.max(1, tonumber(m.of) or 1)))
   if not old and (#h == 0 or was - h[#h][1] >= 60) then h[#h + 1] = { was, d }; if #h > 41 then table.remove(h, 1) end end
+  if not old and m.crash and not (p and p.crash == m.crash) and CRASHED then CRASHED(m) end
   T[m.n] = m
   if DEEP and not old and BOARD.heard(m) then keepBoard() end
 end
@@ -173,10 +177,11 @@ local function how(m)
   if not m then return "none" end
   if m.bad then return tostring(m.msg):match("^Waiting for") and "wait" or "bad" end
   if m.idle then return "home" end
+  if m.held and os.clock() - m.t < 120 then return "held" end
   if os.clock() - m.t > 120 then if os.clock() < 120 then return "away" end return m.far and "quiet" or "away" end
   return "ok"
 end
-local TILE = { ok = C.lime, home = C.lightBlue, wait = C.orange, bad = C.red, away = C.green, quiet = C.orange, none = C.blue }
+local TILE = { ok = C.lime, home = C.lightBlue, wait = C.orange, bad = C.red, away = C.green, quiet = C.orange, held = C.yellow, none = C.blue }
 
 ---------------------------------------------------------------- drawing
 local function at(x, y, t, fg, bg) if y < 1 or y > H then return end buf.setCursorPos(x, y); buf.setTextColour(fg or C.white); buf.setBackgroundColour(bg or C.black); buf.write(t) end
@@ -216,7 +221,7 @@ local function big(x, y, t, c)                             -- every dot of the f
 end
 local function marks(tox, toy, fat, seen)                        -- the turtles as dots: the key of a dot -> its colour
   local M = {}
-  for _, kind in ipairs({ "home", "away", "ok", "quiet", "wait", "bad" }) do for n = 1, crew do local m = T[n]
+  for _, kind in ipairs({ "home", "held", "away", "ok", "quiet", "wait", "bad" }) do for n = 1, crew do local m = T[n]
     if m and how(m) == kind and (not seen or seen(m)) then local px, py = tox(m), toy(m)
       local s = fat and not home(m) and 1 or 0
       for a = 0, s do for b = 0, s do M[(py + b) * 1000 + px + a] = TILE[kind] end end end end end
@@ -349,6 +354,91 @@ local function updateLine()
   if n == crew then return "Everything is up to date (" .. want .. ")" end
   return n .. " of " .. crew .. " have " .. want .. (wired and ". The others get it when they come home." or ". I need the wired modem to tell the others.")
 end
+---------------------------------------------------------------- STOP, HOME, GO and how many at once: said again every three seconds, so whoever gets loaded later hears it too
+local ORDER = { act = nil, max = nil, on = {} }             -- act: nil as long as nobody has touched a button
+if fs.exists("castle.order") then local h = fs.open("castle.order", "r"); local ok, o = pcall(textutils.unserialise, h.readAll()); h.close(); if ok and type(o) == "table" then ORDER.act, ORDER.max = o.act, tonumber(o.max); for _, n in ipairs(type(o.on) == "table" and o.on or {}) do ORDER.on[n] = true end end end
+local function onList()                                     -- who works: whoever was working already, then the lowest numbers that still have something to do
+  if not ORDER.max or ORDER.max >= crew then ORDER.on = {}; return nil end
+  local L, was = {}, ORDER.on
+  for pass = 1, 2 do for n = 1, crew do local m = T[n]
+    if #L < ORDER.max and m and not m.idle and os.clock() - m.t < 600 and (was[n] == true) == (pass == 1) then L[#L + 1] = n end end end
+  ORDER.on = {}; for _, n in ipairs(L) do ORDER.on[n] = true end return L
+end
+local kept
+local function keepOrder()
+  local L = {}; for n in pairs(ORDER.on) do L[#L + 1] = n end; table.sort(L); local now = tostring(ORDER.act) .. tostring(ORDER.max) .. " " .. table.concat(L, " "); if now == kept then return end
+  local h = fs.open("castle.order", "w"); if h then h.write(textutils.serialise({ act = ORDER.act, max = ORDER.max, on = L })); h.close(); kept = now end
+end
+local function order()
+  if not ORDER.act then return end
+  local L = onList(); keepOrder(); for _, w in pairs({ wired, air }) do w.transmit(ORDERS, CH, { castle = V, order = { act = ORDER.act, on = L } }) end
+end
+local function give(act, max, text)
+  ORDER.act, ORDER.max = act or ORDER.act or "go", max or ORDER.max; order(); local l = LOG[#LOG]; if max and l and l.n == "ALL" and l.text:match("at once$") and stamp() - l.t < 60 then LOG[#LOG] = nil end log("ALL", text)
+end
+-- the server's speed: this computer's clock counts its ticks, the other one real time
+local TICKS = {}
+local function tps()
+  local c, s = os.clock(), stamp(); local q = TICKS[#TICKS]
+  if q and (s - q[2] > 60 or c < q[1]) then TICKS = {}; q = nil end      -- not loaded for a while
+  if not q or s - q[2] >= 5 then TICKS[#TICKS + 1] = { c, s }; if #TICKS > 7 then table.remove(TICKS, 1) end end
+  local a = TICKS[1]; if s - a[2] < 10 then return nil end return math.min(20, (c - a[1]) / (s - a[2]) * 20)
+end
+-- reports: all I know as one file in a private GitHub repo, replaced every five minutes. claude.key: the address https://api.github.com/repos/<you>/<repo>/contents/ and a key that may write there
+local REP = { at = -240, soon = nil, busy = nil, sha = nil, note = nil, sent = nil, ask = nil }
+local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local function base64(t)
+  local o = {}
+  for i = 1, #t, 3 do
+    local a, b, c = t:byte(i, i + 2); local v = a * 65536 + (b or 0) * 256 + (c or 0)
+    local function d(q) local n = math.floor(v / q) % 64 + 1; return B64:sub(n, n) end
+    o[#o + 1] = d(262144) .. d(4096) .. (b and d(64) or "=") .. (c and d(1) or "=")
+  end
+  return table.concat(o)
+end
+local CRASHES, SPEEDS = {}, {}
+local function reportText()
+  local o, now = {}, stamp(); local function put(...) o[#o + 1] = table.concat({ ... }, "\t") end
+  put("castle report", ("%.0f"):format(now), "dashboard " .. V, "newest " .. (newest and tostring(newest.deep) or "?"), "job " .. (DEEP and "5x5" or "castle"), "crew " .. crew)
+  local sp = tps(); put("tps", sp and ("%.1f"):format(sp) or "?", "before", table.concat(SPEEDS, " ")); local L = {}; for n in pairs(ORDER.on) do L[#L + 1] = n end; table.sort(L)
+  put("order", tostring(ORDER.act), "at once " .. tostring(ORDER.max or crew), table.concat(L, " "))
+  put("n", "seen", "version", "stage", "room", "strip", "done", "of", "x", "y", "z", "fuel", "flags", "message")
+  for n = 1, crew do local m = T[n]
+    if not m then put(n, "never") else
+      put(n, ("%.0f"):format(os.clock() - m.t), tostring(m.castle), m.stage, tostring(m.room), tostring(m.strip), tostring(m.done), tostring(m.of), m.x, m.y, m.z, tostring(m.fuel),
+        (m.bad and "BAD " or "") .. (m.idle and "idle " or "") .. (m.held and "held:" .. tostring(m.held) or ""), (tostring(m.msg):gsub("%s+", " "))) end end
+  put("crashes"); for _, c in ipairs(CRASHES) do put(("%.0f"):format(c.t), c.n, c.x, c.y, c.z, c.text) end
+  put("log"); for _, l in ipairs(LOG) do put(("%.0f"):format(l.t), tostring(l.n), l.text) end
+  put("board"); for k, c in pairs(BOARD.state().claims) do put(k, "by " .. tostring(c.by), c.done and "done" or "") end
+  return table.concat(o, "\n")
+end
+CRASHED = function(m) CRASHES[#CRASHES + 1] = { t = stamp(), n = m.n, x = m.x, y = m.y, z = m.z, text = (tostring(m.crash):sub(1, 900):gsub("[\t ]*\n[\t ]*", " | ")) }; if #CRASHES > 20 then table.remove(CRASHES, 1) end; REP.soon = os.clock() + 15 end
+local function key()
+  if not http or not fs.exists("claude.key") then return nil end
+  local h = fs.open("claude.key", "r"); local where, k = (h.readAll() or ""):match("(https://api%.github%.com/%S+/contents/)%s+([%w_]+)"); h.close(); if k and not k:find("PASTE") then return where .. "castle.txt", k end
+end
+local function sendReport()                                -- doesn't wait for GitHub: the answer comes as an event, see the bottom
+  local url, k = key(); if not url then REP.note = "No reports: drag claude.key onto this computer"; return end
+  local head = { Authorization = "Bearer " .. k, Accept = "application/vnd.github+json", ["Content-Type"] = "application/json" }
+  REP.at, REP.soon, REP.busy = os.clock(), nil, os.clock()
+  local ok, sent, why
+  if REP.sha == nil then REP.ask = "sha"; ok, sent, why = pcall(http.request, { url = url, headers = head })      -- to replace a file GitHub wants to know which one
+  else REP.ask = "put"; ok, sent, why = pcall(http.request, { url = url, method = "PUT", headers = head, body = '{"message":"castle report","content":"' .. base64(reportText()) .. '"' .. (REP.sha ~= "" and ',"sha":"' .. REP.sha .. '"' or "") .. "}" }) end
+  if not ok or not sent then REP.busy = nil; REP.note = "Report not sent: " .. tostring(ok and why or sent) end
+end
+local function answered(good, why, r)
+  local ask, code, text = REP.ask, r and r.getResponseCode(), r and r.readAll() or ""; if r then r.close() end; REP.busy = nil
+  if ask == "sha" then
+    if good then REP.sha = text:match('"sha"%s*:%s*"(%x+)"') elseif code == 404 then REP.sha = "" end      -- no such file yet
+    if REP.sha then sendReport() else REP.note = "Report not sent: " .. tostring(code or why) end
+  elseif good then REP.sha, REP.sent, REP.note = text:match('"sha"%s*:%s*"(%x+)"'), stamp(), nil
+  else REP.sha = nil; if code == 409 or code == 422 then REP.at = os.clock() - 240 end; REP.note = "Report not sent: " .. (code == 401 and "wrong or expired key" or code == 403 and "the key can't write" or code == 404 and "the key can't see the repo" or tostring(code or why)) end
+end
+local function reports()
+  if REP.busy and os.clock() - REP.busy > 90 then REP.busy = nil; REP.sha = nil end
+  if REP.busy then return end
+  if os.clock() - REP.at > 300 or REP.soon and os.clock() > REP.soon and os.clock() - REP.at > 60 then REP.at = os.clock(); local ok, e = pcall(sendReport); if not ok then REP.busy = nil; REP.note = "Report not sent: " .. tostring(e) end end
+end
 ---------------------------------------------------------------- the dashboard, like the quarry's: a row per turtle, a log, the title bar with the buttons at the bottom
 local touch, showMap = {}, false                            -- what can be tapped: { x1, x2, y1, y2, what }
 local function comma(n) local s = tostring(math.floor(n + 0.5)); while true do local k; s, k = s:gsub("^(%d+)(%d%d%d)", "%1,%2"); if k == 0 then return s end end end
@@ -366,7 +456,7 @@ local function wanted()                                     -- the version they 
   local v = newest and (DEEP and newest.deep or newest.castle) or nil
   for n = 1, crew do local m = T[n]; if m and (not v or newer(m.castle, v)) then v = m.castle end end return v
 end
-local INKS = { ok = C.lime, away = C.lime, home = C.lightBlue, wait = C.orange, bad = C.red, quiet = C.red, none = C.lightGrey }
+local INKS = { ok = C.lime, away = C.lime, home = C.lightBlue, wait = C.orange, bad = C.red, quiet = C.red, held = C.yellow, none = C.lightGrey }
 local function saying(m, k, small)
   if small and (k == "wait" or k == "bad" or k == "quiet" or k == "home") then return k == "wait" and "Short of items" or k == "bad" and "Needs you" or k == "quiet" and "Silent" or "Done" end
   if k == "none" then return "Not heard yet" elseif k == "quiet" then return "Silent: are its chunks loaded?" elseif k == "away" then return "Out working"
@@ -383,7 +473,7 @@ local function drawLog(x, y, w, h)
   end
   while #rows > h - 1 do table.remove(rows, 1) end
   for i, r in ipairs(rows) do
-    if r[1] then at(x, y + i, pad(ago(stamp() - r[1].t), 5), C.lightGrey); at(x + 5, y + i, pad(r[1].n and "T" .. r[1].n or "ME", 4), C.lightBlue) end
+    if r[1] then at(x, y + i, pad(ago(stamp() - r[1].t), 5), C.lightGrey); at(x + 5, y + i, pad(type(r[1].n) == "number" and "T" .. r[1].n or r[1].n or "ME", 4), C.lightBlue) end
     at(x + 9, y + i, r[2], r[3] and C.orange or C.white)
   end
   if #rows == 0 then at(x, y + 1, "Nothing yet", C.lightGrey) end
@@ -407,7 +497,7 @@ end
 local function draw()
   buf.setVisible(false); buf.setBackgroundColour(C.black); buf.clear(); touch = {}
   local F, all, known = sums(); local clock = os.clock()
-  local N = { ok = 0, home = 0, wait = 0, bad = 0, away = 0, quiet = 0, none = 0 }; for n = 1, crew do local k = how(T[n]); N[k] = N[k] + 1 end
+  local N = { ok = 0, home = 0, wait = 0, bad = 0, away = 0, quiet = 0, held = 0, none = 0 }; for n = 1, crew do local k = how(T[n]); N[k] = N[k] + 1 end
   local now, ready, put, of = 5, 0, 0, 0
   for n = 1, crew do local m = T[n]; if m then now = math.min(now, job(m)); if job(m) == 4 and m.idle then ready = ready + 1 end end end
   if known == 0 then now = 1 end
@@ -426,7 +516,8 @@ local function draw()
   local function stat(label, value, c) if x + #label + #value + 1 > W then return end at(x, 2, label, C.lightGrey); at(x + #label + 1, 2, value, c or C.white); x = x + #label + #value + 4 end
   if now == 5 and of > 0 and not DEEP then stat("Blocks", comma(put) .. " of " .. comma(of)); stat("Per hour", rate and rate > 0 and comma(rate) or "-") end
   stat("Time left", eta); stat("Working", tostring(N.ok + N.away), C.lime)
-  if N.home > 0 then stat("Done", tostring(N.home), C.lightBlue) end if N.wait > 0 then stat("Short", tostring(N.wait), C.orange) end
+  if N.held > 0 then stat("Resting", tostring(N.held), C.yellow) end if N.home > 0 then stat("Done", tostring(N.home), C.lightBlue) end if N.wait > 0 then stat("Short", tostring(N.wait), C.orange) end
+  local speed = tps(); if speed then stat("TPS", ("%.1f"):format(speed), speed < 15 and C.red or speed < 18.5 and C.orange or C.lime) end
   if N.bad > 0 then stat("Stuck", tostring(N.bad), C.red) end if N.quiet > 0 then stat("Silent", tostring(N.quiet), C.red) end if N.none > 0 then stat("Not heard", tostring(N.none)) end
 
   -- right: the picture (tap it: from above and back) with the log under it
@@ -468,6 +559,7 @@ local function draw()
   elseif next5 then L[1] = { "The castle stands! With the blocks for the 5x5 in the ME: tap DIG THE 5x5 twice, or press Y on any turtle.", C.yellow }
   elseif known == 0 then L[1] = { air and "Nobody heard yet. Turtles without an ender modem only report when they're home." or wired and "I only hear turtles that are home." or "I need a modem.", C.orange } end
   for _, g in ipairs(order) do L[#L + 1] = { g.key .. " (" .. (#g.who > 1 and "turtles " or "turtle ") .. list(g.who) .. ")", g.c } end
+  if REP.note then L[#L + 1] = { REP.note, C.lightGrey } elseif REP.sent then L[#L + 1] = { "Report sent " .. ago(stamp() - REP.sent) .. " ago", C.lightGrey } end
   if updateLine() then table.insert(L, math.min(#L + 1, 2), { updateLine(), C.lightBlue }) end
   local last = H - 1
   for _, l in ipairs(L) do for i, t in ipairs(wrap(l[1], tw - 2)) do if i > 2 or y > last then break end at(2, y, t, l[2]); y = y + 1 end end
@@ -478,9 +570,17 @@ local function draw()
   local state, sc = "WORKING", C.lime
   if known == 0 then state, sc = "NOBODY HEARD", C.orange elseif yours or next5 then state, sc = "WAITING FOR YOU", C.yellow elseif done then state, sc = "FINISHED", C.lightBlue
   elseif N.bad > 0 then state, sc = N.bad .. (N.bad > 1 and " NEED YOU" or " NEEDS YOU"), C.red elseif N.ok + N.away == 0 and N.wait > 0 then state, sc = "OUT OF BLOCKS", C.orange elseif N.ok + N.away == 0 and N.quiet > 0 then state, sc = "SILENT", C.red end
+  if DEEP and known > 0 and ORDER.act == "stop" then state, sc = "STOPPED", C.red elseif DEEP and known > 0 and ORDER.act == "home" then state, sc = "SENT HOME", C.orange end
   at(#name + 2, H, state, sc, C.grey); local r = W + 1
   local function button(t, bg, what) r = r - #t; if r > #name + #state + 2 then at(r, H, t, C.black, bg); touch[#touch + 1] = { r, r + #t - 1, H, H, what } end r = r - 1 end
   button(" UPDATE ", C.lightBlue, "update")
+  if DEEP and known > 0 then
+    local act = ORDER.act or "go"
+    if act ~= "go" then button(" GO ", C.lime, "go") end
+    if act ~= "home" then button(" HOME ", C.orange, "home") end
+    if act ~= "stop" then button(" STOP ", C.red, "stop") end
+    r = r - 1; button(" + ", C.lightGrey, "more"); r = r + 1; button(" " .. math.min(crew, ORDER.max or crew) .. " at once ", C.white, "none"); r = r + 1; button(" - ", C.lightGrey, "less")
+  end
   if yours or next5 then local go = next5 and "deep" or 5
     if not wired then button(" NO WIRED MODEM ", C.orange, "none") elseif clock < confirm then button(next5 and " SURE? TAP AGAIN " or " HOUSE EMPTY? TAP AGAIN ", C.red, go) else button(next5 and " DIG THE 5x5 " or " START THE CASTLE ", C.lime, go) end
   end
@@ -491,18 +591,21 @@ end
 screen()
 if shell and not fs.exists("startup.lua") then local h = fs.open("startup.lua", "w"); h.write('shell.run("castlestatus")'); h.close() end
 if mon then term.clear(); term.setCursorPos(1, 1); print("castlestatus " .. V .. ": it's on the monitor.") end
-local timer, pulse = os.startTimer(0), os.startTimer(0.5)
+local timer, pulse, beat, slow = os.startTimer(0), os.startTimer(0.5), 0, stamp()
 while true do
   local e, a, b, c, d = os.pullEvent()
-  if e == "timer" and a == timer then draw(); if os.clock() - savedAt > 30 and next(T) then remember() end timer = os.startTimer(2)
+  if e == "timer" and a == timer then draw(); reports(); if stamp() - slow > 300 then slow = stamp(); local s = tps(); SPEEDS[#SPEEDS + 1] = s and ("%.1f"):format(s) or "?"; if #SPEEDS > 24 then table.remove(SPEEDS, 1) end end; if os.clock() - savedAt > 30 and next(T) then remember() end timer = os.startTimer(2)
   elseif e == "modem_message" then if type(d) == "table" and d.ask then reply(d) else hear(d) end
   elseif e == "timer" and a == pulse then
-    if newest and wired and stamp() - upAt < 43200 then wired.transmit(CH, CH, { castle = V, update = newest }) end pulse = os.startTimer(0.5)
+    if newest and wired and stamp() - upAt < 43200 then wired.transmit(CH, CH, { castle = V, update = newest }) end beat = beat + 1; if beat % 6 == 0 then order() end pulse = os.startTimer(0.5)
+  elseif (e == "http_success" or e == "http_failure") and REP.busy and tostring(a):find("^https://api%.github%.com/") then local ok, err = pcall(answered, e == "http_success", e == "http_failure" and b or nil, e == "http_success" and b or e == "http_failure" and c or nil); if not ok then REP.busy = nil; REP.note = "Report not sent: " .. tostring(err) end
   elseif e == "monitor_touch" or e == "mouse_click" then
     for _, q in ipairs(touch) do if b >= q[1] and b <= q[2] and c >= q[3] and c <= q[4] then
       if q[5] == "picture" then showMap = not showMap
       elseif q[5] == "update" then upNote = "Looking on GitHub..."; draw(); upNote = nil; update()
         timer, pulse = os.startTimer(2), os.startTimer(0.5)      -- waiting for GitHub swallows every other event, the timers too: start them again
+      elseif q[5] == "stop" then give("stop", nil, "STOP: everybody stays where they are") elseif q[5] == "home" then give("home", nil, "HOME: everybody comes home and rests") elseif q[5] == "go" then give("go", nil, "GO: on with the work")
+      elseif q[5] == "more" or q[5] == "less" then local n = math.min(crew, ORDER.max or crew); n = q[5] == "more" and math.min(crew, (math.floor(n / 4) + 1) * 4) or math.max(4, (math.ceil(n / 4) - 1) * 4); give(nil, n, n .. " turtles at once")
       elseif q[5] ~= "none" then if os.clock() < confirm then confirm = 0; for _ = 1, 3 do wired.transmit(CH, CH, { castle = V, go = q[5] }) end else confirm = os.clock() + 10 end end
       draw(); break end end
   elseif e == "peripheral" or e == "peripheral_detach" or e == "monitor_resize" or e == "term_resize" then screen() end
