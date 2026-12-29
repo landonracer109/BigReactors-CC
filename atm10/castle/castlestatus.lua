@@ -1,7 +1,7 @@
 -- castlestatus: the status page of the castle crew, on an advanced monitor (6 wide and 3 high looks best).
 -- The computer stands on the last modem of the crew's row (switched on, red). With an ender modem on it as well it sees the turtles
 -- everywhere; without one only when they're home. The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
-local V, CH = "1.6", 4471
+local V, CH = "1.7", 4471
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -11,11 +11,11 @@ local TOP, GROUND, SOUTH = 306, 63, 13                     -- turtles 1 to 13 di
 -- the 5x5 job: other names, other rooms, and strips that run west to east, the first one in the north
 local DEEP, LANE, PASSES, SUM = false, {}, { 0, 0, 0, 0, 0, 0, 0 }, 0
 local function deepMode()
-  DEEP = true; JOBS = { "", "Digging", "Drying", "Building", "Finish" }; HOURS = { 0, 6.5, 1.6, 3.3, 2.1 }
+  DEEP = true; JOBS = { "", "Digging", "Drying", "Building", "Finish" }; HOURS = { 0, 5.6, 2.2, 3.3, 1.9 }
   SAY = { "", "Digging out the 5x5 under the castle", "Looking for leaks and closing them", "Floors, ceilings and the tall room", "Quartz walls and gold, and the old rooms" }
   FLOORS = { 63, 54, 44, 34, 24, 4, -6, -56 }; local z = -16
   for i = 1, 48 do for _ = 1, tonumber(("111111111111111233323333233323333111111111111111"):sub(i, i)) do LANE[z] = i; z = z + 1 end end
-  PASSES = { 5, 5, 5, 5, 8, 5, 18 }; for _, q in ipairs(PASSES) do SUM = SUM + q end
+  PASSES = { 5, 5, 5, 5, 8, 5, 20 }; for _, q in ipairs(PASSES) do SUM = SUM + q end
 end
 local LOG, newest, upAt, upNote = {}, nil, 0, nil           -- what happened, oldest first; the versions I offer since when
 local function stamp() return os.epoch("utc") / 1000 end      -- goes on while this place isn't loaded, os.clock doesn't
@@ -50,6 +50,50 @@ end
 local MADE = { w = C.white, g = C.yellow, d = C.grey, l = C.orange, y = C.orange }
 local LAND = { g = C.green, w = C.cyan, t = C.pink, r = C.grey, H = C.brown, h = C.lightGrey }
 
+---------------------------------------------------------------- BOARD: who digs which room of the 5x5. Rooms nobody has started go to turtles that are done
+local BOARD
+do
+  local PASS = { 5, 4, 4, 4, 7, 4, 7, 7, 6 }                 -- how much work a room is, more or less
+  local B, P = { claims = {}, started = {} }, {}
+  local function own(n) local p = P[n]; if not p then return 0 end if p.stage > 200 or p.idle or p.strip then return #PASS + 1 end return p.room end
+  local function done(n, r)                                 -- room r of strip n is dug and its walls are closed
+    local c = B.claims[n .. ":" .. r]; if c then return c.done end return own(n) > r
+  end
+  local function free(h, n, r)                              -- can h get there? Through its own shaft, then through that room of everybody in between
+    for q = 1, r do if not done(h, q) then return false end end
+    for k = math.min(h, n) + 1, math.max(h, n) - 1 do if not done(k, r) then return false end end return true
+  end
+  BOARD = {
+    load = function(t) if type(t) == "table" and t.claims and t.started then B = t end end,
+    heard = function(m)                                     -- every message of a turtle; true when something has to be saved
+      if not m.deep or type(m.stage) ~= "number" then return end
+      P[m.n] = { stage = m.stage, idle = m.idle, strip = m.strip, room = tonumber(m.room) or 0, board = m.board }
+      if m.stage >= 300 and m.stage < 400 and next(B.claims) then B = { claims = {}, started = {} }; return true end
+      if m.strip then local c = B.claims[m.strip .. ":" .. tostring(m.room)]; if c and c.done and c.by == m.n then c.done = nil; return true end end      -- put back in time
+    end,
+    answer = function(m, crew)
+      if m.ask == "start" then
+        local c = B.claims[m.n .. ":" .. m.room]; if c then return { answer = "taken" }, false end
+        B.started[m.n] = math.max(B.started[m.n] or 0, m.room); return { answer = "go" }, true
+      elseif m.ask == "done" then
+        local c = B.claims[m.strip .. ":" .. m.room]; if c then c.done = true end return { answer = "thanks" }, true
+      elseif m.ask == "want" then
+        for k, c in pairs(B.claims) do if c.by == m.n and not c.done then local a, r = k:match("(%d+):(%d+)"); return { answer = "help", strip = tonumber(a), room = tonumber(r) }, false end end
+        local best, much, room = nil, 0, nil
+        for n = 1, crew do local p = P[n]
+          if n ~= m.n and p and p.stage == 200 and p.board and not p.idle and not p.strip and B.started[n] then
+            local now, left, r = math.max(B.started[n], p.room), 0, nil
+            for q = now, #PASS do if not B.claims[n .. ":" .. q] then left = left + PASS[q]; if q > now then r = q end end end
+            if r and left > much and free(m.n, n, r) then best, much, room = n, left, r end
+          end end
+        if not best then return { answer = "none" }, false end
+        B.claims[best .. ":" .. room] = { by = m.n }; return { answer = "help", strip = best, room = room }, true
+      end
+    end,
+    state = function() return B end,
+  }
+end
+---------------------------------------------------------------- /BOARD
 ---------------------------------------------------------------- what the turtles say
 for _, s in ipairs({ "bottom", "top", "left", "right", "front", "back" }) do
   if peripheral.getType(s) == "modem" then
@@ -67,6 +111,17 @@ local function happened(o, m)                               -- what's worth a li
   elseif m.idle and not o.idle then log(m.n, m.stage >= 500 and "is finished" or "is done, waits for the others")
   elseif a ~= b and b:match("^Going home") then log(m.n, b:sub(1, 1):lower() .. b:sub(2)) end
 end
+-- sharing: the turtles of the 5x5 ask me who digs which room. What I gave away is on disk before they hear it, so a restart changes nothing
+local function keepBoard() local h = fs.open("castle.board.new", "w"); if h then h.write(textutils.serialise(BOARD.state())); h.close(); if fs.exists("castle.board") then fs.delete("castle.board") end fs.move("castle.board.new", "castle.board") end end
+for _, f in ipairs({ "castle.board", "castle.board.new" }) do if fs.exists(f) then local h = fs.open(f, "r"); local ok, t = pcall(textutils.unserialise, h.readAll()); h.close(); if ok and type(t) == "table" and t.claims then BOARD.load(t); break end end end
+local function reply(m)
+  if type(m) ~= "table" or not m.castle or not m.deep or not m.ask or type(m.n) ~= "number" or m.n < 1 or m.n > 64 or m.n % 1 > 0 then return end
+  if (m.ask == "start" or m.ask == "done") and type(m.room) ~= "number" or m.ask == "done" and type(m.strip) ~= "number" then return end
+  local a, new = BOARD.answer(m, crew); if not a then return end
+  if new then keepBoard() end
+  if a.answer == "help" and new then log(m.n, "helps turtle " .. a.strip .. " with room " .. a.room) end
+  a.castle, a.to, a.id = V, m.n, m.id; for _, w in pairs({ wired, air }) do w.transmit(CH + 1, CH, a) end
+end
 local function hear(m, old)
   if type(m) ~= "table" or not m.castle or type(m.n) ~= "number" or type(m.stage) ~= "number" or m.n < 1 or m.n > 64 or m.n % 1 > 0 then return end
   for _, k in ipairs({ "x", "y", "z" }) do m[k] = tonumber(m[k]) or 0 end
@@ -74,6 +129,7 @@ local function hear(m, old)
   crew = math.max(1, math.min(64, tonumber(m.crew) or crew)); if not home(m) then m.far = true end
   m.t = os.clock(); if T[m.n] and T[m.n].far then m.far = true end
   if T[m.n] and not old then happened(T[m.n], m) end; T[m.n] = m
+  if DEEP and not old and BOARD.heard(m) then keepBoard() end
 end
 -- what I heard last is kept on disk, so a restart doesn't make me forget the ones that are out
 local savedAt = 0
@@ -422,7 +478,7 @@ local timer, pulse = os.startTimer(0), os.startTimer(0.5)
 while true do
   local e, a, b, c, d = os.pullEvent()
   if e == "timer" and a == timer then draw(); if os.clock() - savedAt > 30 and next(T) then remember() end timer = os.startTimer(2)
-  elseif e == "modem_message" then hear(d)
+  elseif e == "modem_message" then if type(d) == "table" and d.ask then reply(d) else hear(d) end
   elseif e == "timer" and a == pulse then
     if newest and wired and stamp() - upAt < 43200 then wired.transmit(CH, CH, { castle = V, update = newest }) end pulse = os.startTimer(0.5)
   elseif e == "monitor_touch" or e == "mouse_click" then
