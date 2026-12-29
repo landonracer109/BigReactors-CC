@@ -1,7 +1,7 @@
 -- castlestatus: the status page of the castle crew, on an advanced monitor (6 wide and 3 high looks best).
 -- The computer stands on the last modem of the crew's row (switched on, red). With an ender modem on it as well it sees the turtles
 -- everywhere; without one only when they're home. The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
-local V, CH = "1.5", 4471
+local V, CH = "1.6", 4471
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -429,6 +429,7 @@ while true do
     for _, q in ipairs(touch) do if b >= q[1] and b <= q[2] and c >= q[3] and c <= q[4] then
       if q[5] == "picture" then showMap = not showMap
       elseif q[5] == "update" then upNote = "Looking on GitHub..."; draw(); upNote = nil; update()
+        timer, pulse = os.startTimer(2), os.startTimer(0.5)      -- waiting for GitHub swallows every other event, the timers too: start them again
       elseif q[5] ~= "none" then if os.clock() < confirm then confirm = 0; for _ = 1, 3 do wired.transmit(CH, CH, { castle = V, go = q[5] }) end else confirm = os.clock() + 10 end end
       draw(); break end end
   elseif e == "peripheral" or e == "peripheral_detach" or e == "monitor_resize" or e == "term_resize" then screen() end
