@@ -2,7 +2,17 @@
 -- My spot: standing on a full-block wired modem that is switched on (red), with the ME Bridge touching that modem on the WEST side.
 -- The row of the crew goes EAST from there. Everything I need I take out of the ME myself: the list is on my screen.
 -- If I get stopped (restart, broken by hand): put me back on my spot and run me again, I skip what is already there.
-local V, CREW = "1.0", 32
+--   castlesetup          the first 32
+--   castlesetup update   gives the first 32 the newest castle program, one after the other, while they wait at home. From my first spot, on the EAST
+--                        side of the ME Bridge. They keep their place in the job. Not at home = skipped: run me again later.
+--   castlesetup more     16 more for the 5x5: turtles 33 to 48. Then my spot is on the WEST side of the ME Bridge, also on a full-block wired
+--                        modem touching it, and the row goes WEST. That modem must be joined to the first row's (wired modem blocks or cable under
+--                        or round the ME Bridge). They wait and start by themselves with the 5x5.
+local V = "1.1"
+local UPDATE = (...) == "update"
+local MORE = (...) == "more" or not UPDATE and not (...) and fs.exists("setup.more")
+local CREW, FIRST, DIR = MORE and 16 or 32, MORE and 32 or 0, MORE and -1 or 1       -- slot k is at x k * DIR, turtle FIRST + k stands there
+if (...) == "more" and not fs.exists("setup.more") then for _, f in ipairs(fs.list("")) do if f:match("^setup%.") then fs.delete(f) end end local h = fs.open("setup.more", "w"); h.write("yes"); h.close() end
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local DX, DZ = { [0] = -1, 0, 1, 0 }, { [0] = 0, -1, 0, 1 }   -- 0 west, 1 north, 2 east, 3 south
 local NAMES = { west = 0, north = 1, east = 2, south = 3 }
@@ -113,14 +123,15 @@ local function lay(m, what)
   for _ = 1, 10 do if under(m) then return end clear("d"); turtle.select(find(m) or 1); turtle.placeDown(); turtle.select(1); if under(m) then return end sleep(0.5) end
   stop("I can't place the " .. what .. " " .. where() .. ". Does the claim allow turtles? (/fakeplayer)")
 end
+local ROW = MORE and CREW or CREW + 1              -- the first row has one more, for the status computer
 local function strip()
   local todo = {}
-  for n = 1, CREW + 1 do todo[n] = true end
+  for n = 1, ROW do todo[n] = true end
   print("Clearing the row and placing the modems")
-  get(BARREL, { "minecraft:barrel" }, math.min(CREW + 1, stock(BARREL) + have(BARREL)), "barrels"); get(MODEM, { "computercraft:wired_modem_full" }, math.min(CREW + 1, stock(MODEM) + have(MODEM)), "modems")
+  get(BARREL, { "minecraft:barrel" }, math.min(ROW, stock(BARREL) + have(BARREL)), "barrels"); get(MODEM, { "computercraft:wired_modem_full" }, math.min(ROW, stock(MODEM) + have(MODEM)), "modems")
   toY(UP)
-  for n = 1, CREW + 1 do
-    toX(n)
+  for n = 1, ROW do
+    toX(n * DIR)
     local there, b = turtle.inspectDown()
     if not (there and TURTLE(b.name)) then
       clear("u"); toY(0)
@@ -133,22 +144,22 @@ local function strip()
     end
   end
   -- the lane on the north side, that's where I walk when I start them
-  toZ(-1); toY(0); toX(1); toY(UP); home()
+  toZ(-1); toY(0); toX(DIR); toY(UP); home()
 end
 local function modemsOn()                       -- I can't press them, but I can tell which ones are still off
   while true do
     local off = {}
     toY(UP)
-    for n = 1, CREW + 1 do
-      toX(n); local there, b = turtle.inspectDown()
-      if not (there and TURTLE(b.name)) and n <= CREW + 1 then
+    for n = 1, ROW do
+      toX(n * DIR); local there, b = turtle.inspectDown()
+      if not (there and TURTLE(b.name)) and n <= ROW then
         if there and b.name:match("^computercraft") and not MODEM(b.name) then      -- the status computer
         else toY(0); sleep(0.15); local m = peripheral.getType("bottom") == "modem" and peripheral.wrap("bottom"); if not (m and m.getNameLocal and m.getNameLocal()) then off[#off + 1] = n end toY(UP) end
       end
     end
     home()
     if #off == 0 then return end
-    print(#off > CREW and "RIGHT-CLICK every modem in the row (walk over them and click down), so they all turn RED. Then press a key." or "Still off: modem " .. table.concat(off, " ") .. ", counted from me. Right-click them so they turn RED, then press a key.")
+    print(#off >= ROW and "RIGHT-CLICK every modem in the row (walk over them and click down), so they all turn RED. Then press a key." or "Still off: modem " .. table.concat(off, " ") .. ", counted from me. Right-click them so they turn RED, then press a key.")
     waitKey()
   end
 end
@@ -161,28 +172,41 @@ local function p(n) return fs.combine(d, n) end
 local h = fs.open(p("number"), "r"); local n = h.readAll(); h.close()
 local function done(t) local o = fs.open(p("ok"), "w"); o.write(t); o.close(); os.shutdown() end
 if not turtle then return end
-for _, v in ipairs(fs.list("")) do if not fs.isReadOnly(v) and not fs.isDir(v) and (v:match("%.state$") or v:match("%.new$") or v:match("%.log$") or v:match("%.old$") or v:match("^startup") or v:match("^base%a+%.lua$") or v:match("^castle") or v:match("^fieldbuild")) then fs.delete(v) end end
+for _, v in ipairs(fs.list("")) do if not fs.isReadOnly(v) and not fs.isDir(v) and (v:match("%.state$") or v:match("%.new$") or v:match("%.log$") or v:match("%.old$") or v:match("^startup") or v:match("^base%a+%.lua$") or v:match("^castle") or v:match("^deep") or v:match("^fieldbuild")) then fs.delete(v) end end
 local _, why = turtle.dig()
 if type(why) == "string" and why:match("[Nn]o tool") then
   for i = 1, 16 do local q = turtle.getItemDetail(i); if q and q.name:match("_pickaxe$") then turtle.select(i); turtle.equipLeft(); turtle.select(1); why = nil; break end end
   if why then done(n .. " pick") return end
 end
-for _, q in ipairs({ { "castle.lua", "castle.lua" }, { "plan/" .. n .. ".txt", "castle.plan" } }) do
+for _, q in ipairs({ { "PROG.lua", "PROG.lua" }, { "PLAN/" .. n .. ".txt", "PROG.plan" } }) do
   local text
   for _ = 1, 5 do local r = http.get("WEB" .. q[1]); if r then text = r.readAll(); r.close(); if #text > 1000 then break end end sleep(2) end
   if not text or #text <= 1000 then done(n .. " web") return end
   local o = fs.open(q[2], "w"); o.write(text); o.close()
   if fs.getSize(q[2]) < #text then done(n .. " full") return end
 end
-h = fs.open("startup.lua", "w"); h.write('shell.run("castle", "' .. n .. '")'); h.close()
+h = fs.open("startup.lua", "w"); h.write('shell.run("PROG", "' .. n .. '")'); h.close()
 os.setComputerLabel("castle" .. n)
 done(n .. " ok")
 ]]
+local RENEW = [[
+if fs.exists("castlesetup.lua") or fs.exists("castlesetup") then return end
+local d = fs.getDir(shell.getRunningProgram())
+local h = fs.open(fs.combine(d, "number"), "r"); local n = h.readAll(); h.close()
+local function done(t) local o = fs.open(fs.combine(d, "ok"), "w"); o.write(t); o.close(); os.shutdown() end
+if not turtle then return end
+if not (fs.exists("castle.state") or fs.exists("castle.new")) then done(n .. " other") return end
+local h2 = fs.open(fs.combine(d, "castle.lua"), "r"); local text = h2.readAll(); h2.close()
+if fs.exists("castle.lua") then fs.delete("castle.lua") end
+local o = fs.open("castle.lua", "w"); o.write(text); o.close()
+done(n .. (fs.getSize("castle.lua") < #text and " full" or " ok"))
+]]
+local program                                   -- the new castle.lua, for castlesetup update
 local function writeDisk(n)
   local path
   for _ = 1, 40 do path = disk.isPresent("bottom") and disk.hasData("bottom") and disk.getMountPath("bottom"); if path then break end sleep(0.25) end
   if not path then stop("The floppy in the drive under me doesn't open." .. AGAIN) end
-  for _, q in ipairs({ { "startup.lua", (INSTALL:gsub("WEB", function() return WEB end)) }, { "number", tostring(n) } }) do local h = fs.open(fs.combine(path, q[1]), "w"); h.write(q[2]); h.close() end
+  for _, q in ipairs({ { "startup.lua", ((UPDATE and RENEW or INSTALL):gsub("WEB", function() return WEB end):gsub("PROG", MORE and "deep" or "castle"):gsub("PLAN", MORE and "deepplan" or "plan")) }, { "number", tostring(n) }, UPDATE and { "castle.lua", program } or nil }) do local h = fs.open(fs.combine(path, q[1]), "w"); h.write(q[2]); h.close() end
   if fs.exists(fs.combine(path, "ok")) then fs.delete(fs.combine(path, "ok")) end
 end
 local function diskOk(n)
@@ -199,32 +223,32 @@ end
 local function fetchDrive()                     -- I was stopped while the drive stood in the row: get it first
   if not fs.exists("setup.drive") then return end
   local h = fs.open("setup.drive", "r"); local n = tonumber(h.readAll()); h.close()
-  toY(UP); toZ(1); toX(n); packUp(); home()
+  toY(UP); toZ(1); toX(n * DIR); packUp(); home()
 end
 local function station(n)                       -- I'm at travel height with everything in me
-  print("Turtle " .. n .. " of " .. CREW)
-  toX(n)
+  print("Turtle " .. FIRST + n .. " of " .. FIRST + CREW)
+  toX(n * DIR)
   local fresh = not under(TURTLE)
   if fresh then
     if not find(TURTLE) then if flag("put" .. n) then fs.delete("setup.put" .. n) end home(); return end      -- not there after all: next round
-    clear("d"); mark("put" .. n); turtle.select(find(TURTLE)); for _ = 1, 10 do if turtle.placeDown() then break end sleep(0.5) end turtle.select(1); if not under(TURTLE) then stop("I can't place turtle " .. n .. "." .. AGAIN) end end
+    clear("d"); mark("put" .. n); turtle.select(find(TURTLE)); for _ = 1, 10 do if turtle.placeDown() then break end sleep(0.5) end turtle.select(1); if not under(TURTLE) then stop("I can't place turtle " .. FIRST + n .. "." .. AGAIN) end end
   if fresh or not flag("fed" .. n) then turtle.select(find(FURNACE)); turtle.dropDown(1); turtle.select(1); mark("fed" .. n) end
   toZ(1); if not under(DRIVE) then clear("d"); local h = fs.open("setup.drive", "w"); h.write(tostring(n)); h.close(); lay(DRIVE, "disk drive") end
   if not disk.isPresent("bottom") then turtle.select(find(DISK) or 1); turtle.dropDown(1); turtle.select(1) end
   local how
   for _ = 1, 5 do
-    writeDisk(n); toZ(0)
+    writeDisk(FIRST + n); toZ(0)
     peripheral.call("bottom", "shutdown"); sleep(0.5); peripheral.call("bottom", "turnOn"); sleep(2)
     for _ = 1, 120 do sleep(0.5); if not peripheral.call("bottom", "isOn") then break end end
-    toZ(1); how = diskOk(n)
+    toZ(1); how = diskOk(FIRST + n)
     if how == "ok" then break end
     if how == "pick" then
-      local i = find(PICK); if not i then toZ(1); packUp(); home(); stop("Turtle " .. n .. " has no pickaxe. Put diamond pickaxes in the ME, one for each turtle without." .. AGAIN) end
+      local i = find(PICK); if not i then toZ(1); packUp(); home(); stop("Turtle " .. FIRST + n .. " has no pickaxe. Put diamond pickaxes in the ME, one for each turtle without." .. AGAIN) end
       toZ(0); turtle.select(i); turtle.dropDown(1); turtle.select(1); toZ(1)
     end
   end
   packUp(); toZ(0)
-  if how ~= "ok" then home(); stop("Turtle " .. n .. (how == "web" and " can't download from GitHub." or how == "full" and " has too little room on its disk." or " didn't take the program.") .. " Send me a screenshot." .. AGAIN) end
+  if how ~= "ok" then home(); stop("Turtle " .. FIRST + n .. (how == "web" and " can't download from GitHub." or how == "full" and " has too little room on its disk." or " didn't take the program.") .. " Send me a screenshot." .. AGAIN) end
   mark("turtle" .. n)
 end
 local function crew()
@@ -244,15 +268,53 @@ end
 
 ---------------------------------------------------------------- 3: starting them, from the north side, the far end first, so nobody bumps into me
 local function start()
-  fuel(300); toY(UP); toX(CREW + 1); toZ(-1); toY(0)
+  fuel(300); toY(UP); toX((CREW + 1) * DIR); toZ(-1); toY(0)
   local odd = {}
   for n = CREW, 1, -1 do
-    toX(n); face(3); local there, b = turtle.inspect()
-    if there and TURTLE(b.name) then peripheral.call("front", "turnOn") else odd[#odd + 1] = n end
+    toX(n * DIR); face(3); local there, b = turtle.inspect()
+    if there and TURTLE(b.name) then peripheral.call("front", "turnOn") else odd[#odd + 1] = FIRST + n end
   end
   toX(0); toZ(0); mark("started")
   if #odd > 0 then print("Not on its spot: turtle " .. table.concat(odd, " ") .. " (maybe it's working already).") end
   print("All started. I'm done; you can take me away.")
+end
+
+---------------------------------------------------------------- castlesetup update
+local function renew()
+  for _ = 1, 10 do local r = http.get(WEB .. "castle.lua"); if r then program = r.readAll(); r.close(); if #program > 20000 then break end program = nil end print("I can't get castle.lua from GitHub. Trying again."); sleep(5) end
+  if not program then stop("No castle.lua from GitHub. Try again later.") end
+  local v = program:match('local V = "([%d.]+)"') or "?"
+  print("Giving the crew castle " .. v .. ". About 10 minutes.")
+  fetchDrive(); home(); putBack({ FURNACE, DRIVE, DISK, COAL }); fuel(900)
+  get(DRIVE, { "computercraft:disk_drive" }, 1, "disk drive"); get(DISK, { "computercraft:disk" }, 1, "floppy disk")
+  local away, odd = {}, {}
+  toY(UP)
+  for n = 1, CREW do if not flag("new" .. v .. "-" .. n) then
+    toY(UP); toZ(0); toX(n)
+    if not under(TURTLE) then away[#away + 1] = n
+    else
+      print("Turtle " .. n)
+      toZ(1); if not under(DRIVE) then clear("d"); local h = fs.open("setup.drive", "w"); h.write(tostring(n)); h.close(); lay(DRIVE, "disk drive") end
+      if not disk.isPresent("bottom") then turtle.select(find(DISK) or 1); turtle.dropDown(1); turtle.select(1) end
+      local how
+      for _ = 1, 5 do
+        writeDisk(n); toZ(0)
+        peripheral.call("bottom", "shutdown"); sleep(0.5); peripheral.call("bottom", "turnOn"); sleep(1)
+        for _ = 1, 60 do sleep(0.5); if not peripheral.call("bottom", "isOn") then break end end
+        toZ(1); how = diskOk(n); if how then break end
+      end
+      packUp(); toZ(0)
+      if under(TURTLE) then peripheral.call("bottom", "shutdown"); sleep(0.5); peripheral.call("bottom", "turnOn") end      -- without the floppy it starts its own program and carries on
+      if how == "ok" then mark("new" .. v .. "-" .. n) else odd[#odd + 1] = n end
+    end
+  end end
+  home(); putBack({})
+  if #away > 0 then print("Not at home: turtle " .. table.concat(away, " ") .. ". Run me again when they are.") end
+  if #odd > 0 then print("Didn't take it: turtle " .. table.concat(odd, " ") .. ". Look at its screen, or run me again.") end
+  if #away + #odd == 0 then
+    for _, f in ipairs(fs.list("")) do if f:match("^setup%.new") then fs.delete(f) end end
+    print("All " .. CREW .. " have castle " .. v .. ".")
+  end
 end
 
 ---------------------------------------------------------------- go
@@ -262,10 +324,18 @@ if os.setComputerLabel then os.setComputerLabel("setup") end
 while not dock() do
   print(me and "I can't see the ME Bridge. It belongs right beside the modem under me." or "I must stand on a full-block wired modem that is switched on: right-click it so it turns RED."); print("Then press a key."); waitKey()
 end
+if MORE then                                      -- is my modem joined to the first row?
+  while true do
+    local others = 0; for _, n in ipairs(peripheral.wrap("bottom").getNamesRemote()) do if n:match("^turtle_") then others = others + 1 end end
+    if others >= 20 then break end
+    print("I only see " .. others .. " turtles over the cable. The crew must be home, and my modem must be joined to the first row: put wired modem blocks or networking cable under or round the ME Bridge. Then press a key."); waitKey()
+  end
+end
+if UPDATE then fuel(300); compass(); renew(); return end
 if flag("started") then print("The crew has been started already. To set up again from scratch: rm setup.*  and run me again."); return end
 putBack({ TURTLE, FURNACE, DRIVE, DISK, PICK, COAL, BARREL, MODEM })
 if not flag("list") then
-  local n = CREW + 1
+  local n = ROW
   shopping({ { TURTLE, TURTLES, CREW, "turtles" }, { MODEM, { "computercraft:wired_modem_full" }, n, "full-block wired modems" }, { BARREL, { "minecraft:barrel" }, n, "barrels" }, { FURNACE, { "minecraft:furnace" }, n, "furnaces" },
     { DRIVE, { "computercraft:disk_drive" }, 1, "disk drive" }, { DISK, { "computercraft:disk" }, 1, "floppy disk" }, { COAL, { "minecraft:coal" }, 500, "coal" } })
   mark("list")
@@ -274,5 +344,5 @@ fuel(600); compass()
 if not flag("strip") then strip(); putBack({ FURNACE, DRIVE, DISK, COAL }); mark("strip") end
 if not flag("modems") then modemsOn(); mark("modems") end
 crew(); home(); putBack({})
-print("ALL " .. CREW .. " READY. Press a key to START.")
+print(MORE and "TURTLES 33 TO 48 READY. Press a key: they switch on and wait for the 5x5." or "ALL " .. CREW .. " READY. Press a key to START.")
 waitKey(); start()

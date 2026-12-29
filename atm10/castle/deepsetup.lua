@@ -6,7 +6,7 @@ local function read(n) if not fs.exists(n) then return nil end local h = fs.open
 local old, n = textutils.unserialize(read("castle.state") or read("castle.new") or ""), tonumber((...) or "")
 if old and not old.done then stop("The castle isn't finished: castle") end
 n = n or old and old.n or tonumber(((os.getComputerLabel() or ""):match("^castle(%d+)$")) or "")
-if not n or n < 1 or n > 32 then stop("Which turtle am I? Run me with my number.") end
+if not n or n < 1 or n > 48 then stop("Which turtle am I? Run me with my number.") end
 if not fs.exists("deep.state") then
   local new = {}
   for _, q in ipairs({ { "deep.lua", "deep.lua" }, { "deepplan/" .. n .. ".txt", "deep.plan" } }) do

@@ -1,7 +1,7 @@
 -- castlestatus: the status page of the castle crew, on an advanced monitor (6 wide and 3 high looks best).
 -- The computer stands on the last modem of the crew's row (switched on, red). With an ender modem on it as well it sees the turtles
 -- everywhere; without one only when they're home. The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
-local V, CH = "1.3", 4471
+local V, CH = "1.4", 4471
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -11,10 +11,10 @@ local TOP, GROUND, SOUTH = 306, 63, 13                     -- turtles 1 to 13 di
 -- the 5x5 job: other names, other rooms, and strips that run west to east, the first one in the north
 local DEEP, LANE, PASSES, SUM = false, {}, { 0, 0, 0, 0, 0, 0, 0 }, 0
 local function deepMode()
-  DEEP = true; JOBS = { "", "Digging", "Drying", "Building", "Finish" }; HOURS = { 0, 11.1, 1.1, 3.4, 3.1 }
+  DEEP = true; JOBS = { "", "Digging", "Drying", "Building", "Finish" }; HOURS = { 0, 6.5, 1.6, 3.3, 2.1 }
   SAY = { "", "Digging out the 5x5 under the castle", "Looking for leaks and closing them", "Floors, ceilings and the tall room", "Quartz walls and gold, and the old rooms" }
   FLOORS = { 63, 54, 44, 34, 24, 4, -6, -56 }; local z = -16
-  for i = 1, 32 do for _ = 1, tonumber(("22222221333333343333333412222222"):sub(i, i)) do LANE[z] = i; z = z + 1 end end
+  for i = 1, 48 do for _ = 1, tonumber(("111111111111111233323333233323333111111111111111"):sub(i, i)) do LANE[z] = i; z = z + 1 end end
   PASSES = { 5, 5, 5, 5, 8, 5, 18 }; for _, q in ipairs(PASSES) do SUM = SUM + q end
 end
 local T, crew, wired, air, samples, confirm, far = {}, 32, nil, nil, {}, 0, false
@@ -241,7 +241,7 @@ local function deepMap(x0, y0, now)
   dots(x0, y0, 40, 27, function(px, py)
     local x, z = px - 32, py - 17; if not LANE[z] or x > 47 then return C.green end
     local n = LANE[z]; if x >= -1 and z >= 0 and z < 48 then return upTo(n, 5) * 48 > math.max(0, x) and C.white or C.grey end
-    local long = n < 9 or n > 24; local u = (x + 32) / (long and 80 or 31)
+    local long = n < 16 or n > 33; local u = (x + 32) / (long and 80 or 31)
     if u < upTo(n, 5) then return C.white elseif u < upTo(n, 4) then return C.lightGrey elseif u < upTo(n, 2) then return C.yellow end
     return C.purple
   end, marks(function(m) return m.x + 32 end, function(m) return m.z + 17 end, true))
@@ -322,9 +322,10 @@ local function draw()
   if sw > 0 then if DEEP then deepScene(1, 1, sw, H) elseif now == 5 or yours then castleScene(1, 1, sw, H, now == 5 and high or 0) else digScene(1, 1, sw, H, F) end x = sw + 3 end
   if wide and tall then
     at(x, 1, "FROM ABOVE", C.lightGrey); at(x + 32, 1, "north up", C.purple); if DEEP then deepMap(x, 2, now) else map(x, 2, now, F, high) end
-    for n = 1, math.min(crew, 40) do                       -- every turtle a tile, its bar is how far it is with this job
-      local m = T[n]; local k = how(m); local cx, cy = x + (n - 1) % 8 * 5, 30 + math.floor((n - 1) / 8) * 2
-      at(cx, cy, (" %2d "):format(n), k == "none" and C.lightGrey or C.black, TILE[k]); bar(cx, cy + 1, 4, m and upTo(n, now) or 0, TILE[k])
+    local across, pitch = crew > 32 and 12 or 8, crew > 32 and 3 or 5
+    for n = 1, math.min(crew, 48) do                       -- every turtle a tile, its bar is how far it is with this job
+      local m = T[n]; local k = how(m); local cx, cy = x + (n - 1) % across * pitch, 30 + math.floor((n - 1) / across) * 2
+      at(cx, cy, crew > 32 and ("%2d"):format(n) or (" %2d "):format(n), k == "none" and C.lightGrey or C.black, TILE[k]); bar(cx, cy + 1, pitch - 1, m and upTo(n, now) or 0, TILE[k])
     end
     x = x + 43
   end
