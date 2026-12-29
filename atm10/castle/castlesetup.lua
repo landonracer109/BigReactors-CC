@@ -8,7 +8,7 @@
 --   castlesetup more     16 more for the 5x5: turtles 33 to 48. Then my spot is on the WEST side of the ME Bridge, also on a full-block wired
 --                        modem touching it, and the row goes WEST. That modem must be joined to the first row's (wired modem blocks or cable under
 --                        or round the ME Bridge). They wait and start by themselves with the 5x5.
-local V = "1.1"
+local V = "1.2"
 local UPDATE = (...) == "update"
 local MORE = (...) == "more" or not UPDATE and not (...) and fs.exists("setup.more")
 local CREW, FIRST, DIR = MORE and 16 or 32, MORE and 32 or 0, MORE and -1 or 1       -- slot k is at x k * DIR, turtle FIRST + k stands there
@@ -222,8 +222,8 @@ local function packUp()                         -- the drive comes along; the fl
 end
 local function fetchDrive()                     -- I was stopped while the drive stood in the row: get it first
   if not fs.exists("setup.drive") then return end
-  local h = fs.open("setup.drive", "r"); local n = tonumber(h.readAll()); h.close()
-  toY(UP); toZ(1); toX(n * DIR); packUp(); home()
+  local h = fs.open("setup.drive", "r"); local n, side = h.readAll():match("^(%d+) ?(%-?%d*)"); h.close(); n, side = tonumber(n), tonumber(side) or 1
+  toY(UP); toX(n * DIR); toZ(side); packUp(); home()
 end
 local function station(n)                       -- I'm at travel height with everything in me
   print("Turtle " .. FIRST + n .. " of " .. FIRST + CREW)
@@ -284,24 +284,25 @@ local function renew()
   for _ = 1, 10 do local r = http.get(WEB .. "castle.lua"); if r then program = r.readAll(); r.close(); if #program > 20000 then break end program = nil end print("I can't get castle.lua from GitHub. Trying again."); sleep(5) end
   if not program then stop("No castle.lua from GitHub. Try again later.") end
   local v = program:match('local V = "([%d.]+)"') or "?"
-  print("Giving the crew castle " .. v .. ". About 10 minutes.")
+  print("Giving the crew castle " .. v .. ". About 15 minutes.")
   fetchDrive(); home(); putBack({ FURNACE, DRIVE, DISK, COAL }); fuel(900)
   get(DRIVE, { "computercraft:disk_drive" }, 1, "disk drive"); get(DISK, { "computercraft:disk" }, 1, "floppy disk")
-  local away, odd = {}, {}
+  local away, odd, side = {}, {}, -1           -- the drive goes on the pickaxe's side: a turtle can't see a block where its ender modem sits
   toY(UP)
   for n = 1, CREW do if not flag("new" .. v .. "-" .. n) then
     toY(UP); toZ(0); toX(n)
     if not under(TURTLE) then away[#away + 1] = n
     else
       print("Turtle " .. n)
-      toZ(1); if not under(DRIVE) then clear("d"); local h = fs.open("setup.drive", "w"); h.write(tostring(n)); h.close(); lay(DRIVE, "disk drive") end
-      if not disk.isPresent("bottom") then turtle.select(find(DISK) or 1); turtle.dropDown(1); turtle.select(1) end
       local how
-      for _ = 1, 5 do
+      for try = 1, 6 do
+        if try == 3 or try == 5 then toZ(side); packUp(); toZ(0); side = -side end
+        toZ(side); if not under(DRIVE) then clear("d"); local h = fs.open("setup.drive", "w"); h.write(n .. " " .. side); h.close(); lay(DRIVE, "disk drive") end
+        if not disk.isPresent("bottom") then turtle.select(find(DISK) or 1); turtle.dropDown(1); turtle.select(1) end
         writeDisk(n); toZ(0)
         peripheral.call("bottom", "shutdown"); sleep(0.5); peripheral.call("bottom", "turnOn"); sleep(1)
         for _ = 1, 60 do sleep(0.5); if not peripheral.call("bottom", "isOn") then break end end
-        toZ(1); how = diskOk(n); if how then break end
+        toZ(side); how = diskOk(n); if how then break end
       end
       packUp(); toZ(0)
       if under(TURTLE) then peripheral.call("bottom", "shutdown"); sleep(0.5); peripheral.call("bottom", "turnOn") end      -- without the floppy it starts its own program and carries on

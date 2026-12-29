@@ -8,7 +8,7 @@
 -- With an ender modem on my free side the status page sees me everywhere, without one only when I'm home.
 -- Slot 16 holds one furnace: placed, it shows me which way I'm facing. Where I am I know from my fuel: every move costs 1.
 -- Never move me by hand; to start over from home: rm castle.*  then castle <number>
-local V = "1.2"
+local V = "1.3"
 local FLOORS, CAP = { 54, 44, 34, 24, 4, -6, -16, -26, -36, -56 }, 63
 local HOME_Y, HZ, FURN, LANE = CAP + 1, -16, 16, 100        -- home row z -16, turtle 1 at x 0; lanes at y 100 (out) and 102 (back)
 local STRIPX = -32                                          -- the free column west of the castle
@@ -78,11 +78,13 @@ local function progress()
   end
   return st.idx, ops and #ops or 1
 end
+local tally, tallyAt = nil, -1e9          -- see further down
 local function tell(now)
   if not (wired or air) or not now and os.clock() - sentAt < 8 then return end
   sentAt = os.clock()
   local a, b = progress()
   local m = { union = st.union, found = st.found, castle = V, n = st.n, crew = st.crew, stage = st.stage, idle = st.idle, done = a, of = b, x = x, y = y, z = z, fuel = turtle.getFuelLevel(), msg = told, bad = trouble, skipped = st.skipped }
+  if tally and sentAt - tallyAt > 45 then tallyAt = sentAt; m.put, m.bag = tally() end
   if air then air.transmit(CHANNEL, CHANNEL, m) end
   if wired and x == st.n - 1 and y == HOME_Y and z == HZ then wired.transmit(CHANNEL, CHANNEL, m) end      -- only at home: anywhere else another turtle may be below me
 end
@@ -542,7 +544,7 @@ local function load()
   for _, k in ipairs(order) do take(real(k), N[k]) end
   if first then need(real(first), N[first], math.min(N[first], 16)) end
   if N["minecraft:cobblestone"] then N["minecraft:cobbled_deepslate"] = 640 end
-  unload(N); tell(true)
+  unload(N); tallyAt = -1e9; tell(true)
 end
 local function same(want, name) if want == "rock" then return ROCK[name] end return want == name end
 local function ensure(s, want)
@@ -724,6 +726,28 @@ local function readPlan()
         local q, g = r:match("^,(%d*),?(%d*)$"); o[5], o[6] = tonumber(q or ""), tonumber(g or ""); L[i] = o end end
       if L then h.close(); return L end
     end
+  end
+end
+---------------------------------------------------------------- for stockkeep: which blocks of my list are in their place, and what I'm carrying
+do
+  local base, job, cnt, upto = nil, nil, nil, 0
+  local function add(t, o) local k = kindOf(o); if k and k ~= "rock" then t[k] = (t[k] or 0) + 1 end end
+  tally = function()
+    if not plan or not st then return end
+    local j = st.done and 6 or J()
+    if job ~= j then                   -- the jobs that are over, once
+      base = {}; for _, k in ipairs({ 4, 5 }) do if k < j then local _, lists = readPlan(); for _, o in ipairs(lists(k) or {}) do add(base, o) end end end
+      job, cnt, upto = j, {}, 0
+    end
+    if (j == 4 or j == 5) and ops then
+      if st.idx < upto then cnt, upto = {}, 0 end
+      for i = upto + 1, math.min(st.idx, #ops) do add(cnt, ops[i]) end; upto = math.min(st.idx, #ops)
+    end
+    local put, bag, mine = {}, {}, {}
+    for k, n in pairs(base) do put[k] = n end; for k, n in pairs(cnt) do put[k] = (put[k] or 0) + n end
+    for _, k in pairs(plan.B) do mine[k] = true end
+    for i = 1, FURN - 1 do local d = turtle.getItemDetail(i); if d and mine[d.name] then bag[d.name] = (bag[d.name] or 0) + d.count end end
+    return put, bag
   end
 end
 local a = { ... }

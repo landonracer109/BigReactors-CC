@@ -11,7 +11,8 @@
 --           the ME, or with the Planted button on the seed's page. Augments are on their own tab
 --   Fusion  orders Draconic Evolution fusion crafts from the computer at the Fusion Crafting Core
 --           (its own program, fusion.lua). It shows what a craft takes and what is short first
---   Castle  every block the castle takes: need / have / short, and what the missing ones are made of.
+--   Castle  every block the castle and the 5x5 under it still take: need / have / short, and what the missing ones are
+--           made of. The turtles report what they have placed (ender modem, channel 4471), so NEED goes down as they build.
 --           Tap a row to craft what is missing (it goes on your Stock list)
 -- Tap an item's name on any page for its own page: a graph of the last hour and quick amounts.
 -- A row is "craft" (kept at its amount), "all" (crafted for as long as the ME has the stuff for it, like
@@ -23,7 +24,7 @@
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.25"
+local VERSION = "v1.26"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -555,7 +556,7 @@ local function plot(m, x, y, w, h, vals, lo, hi, col)
 end
 
 local QUICK = { 64, 256, 1024, 4096, 16384, 65536 }
-local drawSeeds, drawCastle, drawFusion, drawAll
+local drawSeeds, drawCastle, drawFusion, drawAll, followRows
 local update = {}                         -- newer versions found on GitHub, and what was tapped
 local function drawItem(m, name, hits, w, h)
   local key = ui.item[name]
@@ -807,7 +808,7 @@ local function updater()
   end
 end
 local function openModems()
-  for _, n in ipairs(peripheral.getNames()) do if peripheral.hasType(n, "modem") then seeds.modem = true; if not rednet.isOpen(n) then rednet.open(n) end end end
+  for _, n in ipairs(peripheral.getNames()) do if peripheral.hasType(n, "modem") then seeds.modem = true; if not rednet.isOpen(n) then rednet.open(n) end; pcall(peripheral.call, n, "open", 4471) end end
 end
 local function seedRadio()
   openModems()
@@ -1094,11 +1095,54 @@ end
 local CASTLE = {
   { "minecraft:quartz_bricks", 40381 }, { "minecraft:deepslate_tiles", 33225 }, { "minecraft:stone_bricks", 23992 }, { "minecraft:smooth_quartz", 15302 },
   { "minecraft:quartz_pillar", 14600 }, { "minecraft:gold_block", 9359 }, { "minecraft:deepslate_bricks", 5181 }, { "minecraft:glowstone", 5198 },
-  { "minecraft:yellow_stained_glass", 2916 }, { "rechiseled:gold_block_smooth_stairs", 2368 }, { "minecraft:orange_stained_glass", 1380 },
+  { "minecraft:yellow_stained_glass", 2916 }, { "rechiseled:gold_block_smooth_stairs", 2366 }, { "minecraft:orange_stained_glass", 1380 },
   { "minecraft:deepslate_tile_stairs", 1328 }, { "regions_unexplored:larch_planks", 1180 }, { "minecraft:glass", 980 }, { "minecraft:quartz_stairs", 536 },
   { "minecraft:smooth_quartz_slab", 439 }, { "minecraft:iron_bars", 317 }, { "rechiseled:gold_block_smooth_slab", 316 }, { "minecraft:quartz_slab", 104 },
-  { "minecraft:polished_andesite", 50 }, { "minecraft:deepslate_tile_slab", 48 }, { "minecraft:deepslate_brick_stairs", 17 }, { "minecraft:beacon", 4 },
+  { "minecraft:polished_andesite", 50 }, { "minecraft:deepslate_tile_slab", 48 }, { "minecraft:deepslate_brick_stairs", 16 }, { "minecraft:beacon", 4 },
 }
+-- The 5x5 under it: what has to come from the ME, then how many are on the turtles' lists when that is more (they get
+-- the difference back out of the old rooms).
+local DEEP = {
+  { "minecraft:deepslate_tiles", 47223, 62872 }, { "minecraft:quartz_bricks", 25797 }, { "minecraft:deepslate_bricks", 10532 }, { "minecraft:gold_block", 6948 },
+  { "minecraft:quartz_pillar", 3800 }, { "minecraft:glowstone", 3492, 4372 }, { "regions_unexplored:peat_dirt", 48 },
+}
+local PARTS = { castle = { CASTLE, 32 }, deep = { DEEP, 48 } }
+local LIVE_FILE, LIVE_CHANNEL = "stockkeep.castle", 4471
+local liveSaved, live, liveDirty = 0, { castle = {}, deep = {} }, false     -- part -> turtle -> { put = placed, bag = carried }
+local function castleMail(m)                 -- a turtle says what it has placed
+  if type(m) ~= "table" or not m.castle or type(m.n) ~= "number" or m.n % 1 ~= 0 then return end
+  local part = m.deep and "deep" or "castle"
+  if m.n < 1 or m.n > PARTS[part][2] then return end
+  if m.deep and not live.over and m.n <= 32 and (tonumber(m.stage) or 0) >= 200 then live.over, liveDirty = true, true end      -- it only starts on the 5x5 once the castle stands
+  if type(m.put) ~= "table" or type(m.bag) ~= "table" then return end
+  local r = { put = {}, bag = {} }
+  for k, l in pairs(r) do for id, c in pairs(m[k]) do if type(id) == "string" and type(c) == "number" and c > 0 then l[id] = c end end end
+  live[part][m.n], liveDirty = r, true
+end
+-- what a part still has to get out of the ME: { { id, still, whole } }, blocks placed, blocks in all, turtles heard, turtles
+local function stillFor(part)
+  local put, bag, heard, out, done, whole = {}, {}, 0, {}, 0, 0
+  for _, r in pairs(live[part]) do
+    heard = heard + 1
+    for id, c in pairs(r.put) do put[id] = (put[id] or 0) + c end; for id, c in pairs(r.bag) do bag[id] = (bag[id] or 0) + c end
+  end
+  for i, f in ipairs(PARTS[part][1]) do
+    local plan = f[3] or f[2]; local p = part == "castle" and live.over and plan or math.min(plan, put[f[1]] or 0)
+    out[i] = { f[1], math.max(0, math.min(f[2], plan - p) - (p < plan and bag[f[1]] or 0)), f[2] }
+    done, whole = done + p, whole + plan
+  end
+  return out, done, whole, heard, PARTS[part][2]
+end
+local function castleList(view)              -- one part, or "both" added up
+  local at, out, done, whole, heard, crew = {}, {}, 0, 0, 0, 0
+  for _, part in ipairs({ "castle", "deep" }) do if view == part or view == "both" then
+    local l, d, w, h, c = stillFor(part)
+    for _, f in ipairs(l) do local o = at[f[1]]; if o then o[2], o[3] = o[2] + f[2], o[3] + f[3] else at[f[1]] = f; out[#out + 1] = f end end
+    done, whole = done + d, whole + w; if view == part or part == "castle" then heard, crew = h, c end
+  end end
+  return out, done, whole, heard, crew
+end
+local function castleView(name) return (ui.mode["#castle " .. name] or live.over and "=deep" or "=castle"):sub(2) end
 local CHISEL = { ["rechiseled:gold_block_smooth_stairs"] = true, ["rechiseled:gold_block_smooth_slab"] = true }
 -- what every part is made of: how many come out, then what goes in (most stairs and slabs as a stonecutter makes them)
 local MADE = {
@@ -1150,7 +1194,23 @@ local function mostOf(pool, id, limit)
   end
   return lo
 end
-local function castleNeeds()
+-- rows of the Stock page made by a tap here follow what is still needed, or the ME would craft again what the turtles took
+local function followCastle()
+  local changed = false
+  for i = #LIST, 1, -1 do local e = LIST[i]
+    if e.castle == nil and e.how == "craft" then for _, f in ipairs(CASTLE) do if f[1] == e.name and f[2] >= 300 and e.keep >= f[2] * 0.97 and e.keep <= f[2] * 1.05 + 260 then e.castle, changed = "castle", true end end end
+    if e.castle then
+      local need = 0; for _, f in ipairs((castleList(e.castle))) do if f[1] == e.name then need = f[2] end end
+      if need > 0 then local k = math.max(e.was or 0, keepFor(need)); if k ~= e.keep then e.keep, changed = k, true end
+      elseif e.was then e.keep, e.castle, e.was, changed = e.was, false, nil, true
+      else table.remove(LIST, i); state[e.key] = nil; changed = true; log("castle: " .. tostring(e.label) .. " all placed, off the list") end
+    end
+  end
+  if changed then reindex(); saveList() end
+end
+followRows = followCastle
+local function castleNeeds(view)
+  local parts, placed, whole, heard, crew = castleList(view)
   local have, need, rows, order, seen = {}, {}, {}, {}, {}
   for _, l in ipairs({ can or {}, all or {} }) do   -- the full list wins; both have the same totals
     local sum = {}
@@ -1160,7 +1220,7 @@ local function castleNeeds()
   -- a part is worked out only after everything that uses it, so rounding up happens once
   local function visit(id) if seen[id] then return end seen[id] = true
     for i = 2, #(MADE[id] or {}) do visit(MADE[id][i][1]) end table.insert(order, 1, id) end
-  for _, f in ipairs(CASTLE) do visit(f[1]); need[f[1]] = f[2] end
+  for _, f in ipairs(parts) do visit(f[1]) end; for _, f in ipairs(parts) do need[f[1]] = f[2] end
   for _, id in ipairs(order) do
     local r, miss = MADE[id], (need[id] or 0) - (have[id] or 0)
     if r and miss > 0 then local times = math.ceil(miss / r[1]); for i = 2, #r do need[r[i][1]] = (need[r[i][1]] or 0) + times * r[i][2] end end
@@ -1168,7 +1228,7 @@ local function castleNeeds()
   local sum, made, got, some, small, shared = 0, 0, 0, false, {}, {}
   for _, id in ipairs(order) do small[id], shared[id] = have[id] or 0, have[id] or 0 end
   rows[1] = "BLOCKS"
-  for _, f in ipairs(CASTLE) do
+  for _, f in ipairs(parts) do
     local h = have[f[1]] or 0
     local n = mostOf(shared, f[1], math.max(f[2], h)); n = math.min(n, f[2]); takeFrom(shared, f[1], n)   -- for the total no material counts twice
     sum, made, got = sum + f[2], made + math.min(f[2], h), got + n
@@ -1177,19 +1237,21 @@ local function castleNeeds()
   rows[#rows + 1] = "RAW MATERIALS FOR WHAT'S MISSING"
   for _, id in ipairs(RAW) do if (need[id] or 0) > 0 then rows[#rows + 1] = { id = id, need = need[id], have = have[id] or 0 }; some = true end end
   if not some then rows[#rows] = nil end
-  return rows, sum, got, made
+  return rows, sum, got, made, placed, whole, heard, crew
 end
 function drawCastle(m, name, w, h, hits)
   if not all then put(m, 2, 4, fit("Counting the ME, this takes a moment.", w - 2), C.yellow); return end
-  local list, sum, got, made = castleNeeds()
+  local view = castleView(name)
+  local list, sum, got, made, placed, whole, heard, crew = castleNeeds(view)
   local rows = h - 5
   local pages = math.max(1, math.ceil(#list / rows))
   local page = math.max(1, math.min(ui.page[name] or 1, pages))
   ui.page[name], ui.rows[name] = page, rows
-  local done = math.floor(got / sum * 100)
-  local text = done .. "% ready: " .. commas(got) .. " of " .. commas(sum) .. " blocks" .. (w >= 66 and made < got and ", " .. commas(made) .. " made" or "")
+  local done = sum > 0 and math.floor(got / sum * 100) or 100
+  local text = done .. "% ready: " .. commas(got) .. " of " .. commas(sum) .. (placed > 0 and " left" or " blocks") .. (w >= 66 and made < got and ", " .. commas(made) .. " made" or "")
+  if sum == 0 then text = "All placed!" elseif placed > 0 then text = math.floor(placed / whole * 100) .. "% placed. " .. text end
   put(m, 2, 3, fit(text, w - 2), C.yellow)
-  if w - #text > 16 then bar(m, #text + 4, 3, math.min(40, w - #text - 5), got / sum, C.lime) end
+  if w - #text > 16 then bar(m, #text + 4, 3, math.min(40, w - #text - 5), sum > 0 and got / sum or 1, C.lime) end
   local wide = w >= 52                                     -- room for the craft buttons?
   local e3 = math.min(w - 1, wide and 84 or 70) - (wide and 13 or 0); 
   local cw = w < 66 and 8 or 9
@@ -1224,7 +1286,10 @@ function drawCastle(m, name, w, h, hits)
   rowBg = nil
   local x = 2
   if pages > 1 then button(m, hits, 2, h, " < ", C.gray, "prev"); put(m, 6, h, page .. "/" .. pages); button(m, hits, 12, h, " > ", C.gray, "next"); x = 17 end
-  if w - x > 10 then put(m, x, h, fit(w < 70 and "Tap a block to craft it" or "HAVE counts what you can still make; blocks share materials. Tap to craft.", w - x), C.lightGray) end
+  for _, v in ipairs({ { "castle", " Castle " }, { "deep", " 5x5 " }, { "both", " Both " } }) do if x + #v[2] - 1 <= w then
+    button(m, hits, x, h, v[2], v[1] == view and C.white or C.gray, "castleview", v[1], v[1] == view and C.black or C.white); x = x + #v[2] + 1 end end
+  local note = heard > 0 and (view == "both" and "Live from the turtles." or "Live from " .. heard .. " of " .. crew .. " turtles.") or view == "castle" and live.over and "" or "No word from the turtles yet: whole amounts."
+  if w - x > 10 then put(m, x + 1, h, fit(note .. (w - x > 75 and " HAVE counts what you can still make. Tap to craft." or ""), w - x - 1), C.lightGray) end
 end
 local function draw(name, m)
   local w, h = m.getSize()
@@ -1402,10 +1467,13 @@ local function touch(name, x, y)
         elseif e.have >= e.need then say("You have all the " .. called(e.id) .. ".")
         elseif not enough(byKey[it.key], e.need) then
           local row = byKey[it.key]
-          if not row then row = { key = it.key, name = it.name, nbt = it.nbt, label = it.label }; LIST[#LIST + 1] = row end
+          if not row then row = { key = it.key, name = it.name, nbt = it.nbt, label = it.label }; LIST[#LIST + 1] = row
+          elseif not row.castle and row.how == "craft" then row.was = row.keep end
+          row.castle = castleView(name)
           row.how, row.keep, row.touched = "craft", keepFor(e.need), os.clock(); state[it.key] = nil; reindex(); saveList()
           say("Crafting " .. called(e.id) .. " up to " .. commas(e.need) .. ". It is on the Stock page now."); log("castle: " .. it.label .. " " .. row.keep)
         else say(called(e.id) .. " is already being kept at that amount. See the Stock page.") end
+      elseif a == "castleview" then ui.mode["#castle " .. name], ui.page[name] = "=" .. e, 1; save(UI_FILE, ui.mode)
       elseif a == "seedgroup" then seeds.group[name], ui.page[name] = e, 1
       elseif a == "seedplanted" then
         local l = seeds.list[e]; planted[l[1]] = planted[l[1]] ~= true; save(PLANT_FILE, planted); seeds.pick[name] = nil
@@ -1433,14 +1501,14 @@ local function touch(name, x, y)
         if fs.exists(FUSE_FILE) then fs.delete(FUSE_FILE) end
       elseif a == "back" then ui.mode[name] = ui.back[name] or "home"
       elseif a == "keep" then
-        e.row.keep, e.row.touched = e.n, os.clock(); st(e.row).tryAfter, st(e.row).wait = nil, nil; saveList()
+        e.row.castle, e.row.was = false, nil; e.row.keep, e.row.touched = e.n, os.clock(); st(e.row).tryAfter, st(e.row).wait = nil, nil; saveList()
       elseif a == "less" or a == "more" then
-        e.keep, e.touched = step(e.keep, a == "more" and 1 or -1), os.clock()
+        e.castle, e.was = false, nil; e.keep, e.touched = step(e.keep, a == "more" and 1 or -1), os.clock()
         st(e).tryAfter, st(e).wait = nil, nil; saveList()
       elseif a == "how" then
         if e.how == "reserve" and not can[e.key] then say(e.label .. " has no pattern, so it can only be a reserve.")
         else
-          e.how, e.touched = e.how == "craft" and "all" or e.how == "all" and "reserve" or "craft", os.clock(); state[e.key] = nil; saveList()
+          e.castle, e.was = false, nil; e.how, e.touched = e.how == "craft" and "all" or e.how == "all" and "reserve" or "craft", os.clock(); state[e.key] = nil; saveList()
           say(e.label .. (e.how == "craft" and ": crafted up to its amount." or e.how == "all" and ": crafts all it can, as long as there is stuff for it." or ": never crafted; other crafts leave this much alone."))
         end
       elseif a == "remove" then
@@ -1466,6 +1534,7 @@ ui.mode["#fields"] = nil
 seeds.id = tonumber(load(SEED_FILE).id)
 fusion.id = tonumber(load(FUSE_FILE).id)
 planted = load(PLANT_FILE)
+do local l = load(LIVE_FILE); live.castle, live.deep, live.over = type(l.castle) == "table" and l.castle or {}, type(l.deep) == "table" and l.deep or {}, l.over end
 findBridge()
 -- start by itself after a restart (never replaces another program's startup)
 local me = shell and shell.getRunningProgram() or "stockkeep.lua"
@@ -1480,7 +1549,7 @@ local wake = false
 local function worker()
   while true do
     if not bridge then findBridge() end
-    local ok, err = pcall(work)
+    local ok, err = pcall(function() followRows(); if liveDirty and os.clock() - liveSaved > 60 then liveDirty, liveSaved = false, os.clock(); save(LIVE_FILE, live) end work() end)
     if not ok then log("error: " .. tostring(err)); say("Error: " .. tostring(err)) end
     drawAll()
     local till = os.clock() + CFG.check
@@ -1490,7 +1559,7 @@ local function worker()
 end
 local function screens()
   while true do
-    local ev, a, b, c = os.pullEvent()
+    local ev, a, b, c, eventData = os.pullEvent()
     local redraw = true
     if ev == "monitor_touch" then redraw = touch(a, b, c)
       if redraw and (ui.mode[a] == "addall" or ui.mode[a] == "trends") and not all then wake = true end
@@ -1502,6 +1571,7 @@ local function screens()
       if w and sized[a] ~= w .. "x" .. h then sized[a] = nil else redraw = false end
     elseif ev == "ae_crafting" then redraw = jobEvent(a, b, c)
     elseif ev == "peripheral" or ev == "peripheral_detach" then sized[a] = nil; findBridge(); openModems()
+    elseif ev == "modem_message" then redraw = false; if b == LIVE_CHANNEL then castleMail(eventData) end
     elseif ev == "rednet_message" then redraw = c == PROTO and seedMail(a, b) or c == fusion.proto and fusionMail(a, b)
     elseif ev == "char" then
       ui.search = ui.search .. a; for n in pairs(ui.page) do ui.page[n] = 1 end
