@@ -1,7 +1,7 @@
 -- castlestatus: the status page of the castle crew, on an advanced monitor (6 wide and 3 high looks best).
 -- The computer stands on the last modem of the crew's row (switched on, red). With an ender modem on it as well it sees the turtles
 -- everywhere; without one only when they're home. The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
-local V, CH = "1.4", 4471
+local V, CH = "1.5", 4471
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -17,6 +17,9 @@ local function deepMode()
   for i = 1, 48 do for _ = 1, tonumber(("111111111111111233323333233323333111111111111111"):sub(i, i)) do LANE[z] = i; z = z + 1 end end
   PASSES = { 5, 5, 5, 5, 8, 5, 18 }; for _, q in ipairs(PASSES) do SUM = SUM + q end
 end
+local LOG, newest, upAt, upNote = {}, nil, 0, nil           -- what happened, oldest first; the versions I offer since when
+local function stamp() return os.epoch("utc") / 1000 end      -- goes on while this place isn't loaded, os.clock doesn't
+local function log(n, text, warn) LOG[#LOG + 1] = { t = stamp(), n = n, text = text, warn = warn or nil }; if #LOG > 60 then table.remove(LOG, 1) end end
 local T, crew, wired, air, samples, confirm, far = {}, 32, nil, nil, {}, 0, false
 local C = colours
 local INK = { [C.black] = 0x0A0E18, [C.white] = 0xF1EEE4, [C.yellow] = 0xF5B82E, [C.grey] = 0x434A5A, [C.orange] = 0xFFC766, [C.lightGrey] = 0x94A0B5, [C.lightBlue] = 0x5FB4F0, [C.lime] = 0x5BE37D,
@@ -55,24 +58,36 @@ for _, s in ipairs({ "bottom", "top", "left", "right", "front", "back" }) do
   end
 end
 local function home(m) return m.z == -16 and m.y == 64 end
-local function hear(m)
+local function plain(m) return (tostring(m.msg or ""):gsub(", height .*$", ""):gsub(", layer.*$", "")) end
+local function happened(o, m)                               -- what's worth a line in the log
+  if o.castle ~= m.castle then log(m.n, "updated to " .. tostring(m.castle)) end
+  local a, b = plain(o), plain(m)
+  if m.bad and (not o.bad or a:gsub("%d+", "") ~= b:gsub("%d+", "")) then log(m.n, b, true)
+  elseif o.bad and not m.bad then log(m.n, "goes on again")
+  elseif m.idle and not o.idle then log(m.n, m.stage >= 500 and "is finished" or "is done, waits for the others")
+  elseif a ~= b and b:match("^Going home") then log(m.n, b:sub(1, 1):lower() .. b:sub(2)) end
+end
+local function hear(m, old)
   if type(m) ~= "table" or not m.castle or type(m.n) ~= "number" or type(m.stage) ~= "number" or m.n < 1 or m.n > 64 or m.n % 1 > 0 then return end
   for _, k in ipairs({ "x", "y", "z" }) do m[k] = tonumber(m[k]) or 0 end
   if m.deep and not DEEP then deepMode(); T = {}; samples = {} elseif DEEP and not m.deep then return end
   crew = math.max(1, math.min(64, tonumber(m.crew) or crew)); if not home(m) then m.far = true end
-  m.t = os.clock(); if T[m.n] and T[m.n].far then m.far = true end; T[m.n] = m
+  m.t = os.clock(); if T[m.n] and T[m.n].far then m.far = true end
+  if T[m.n] and not old then happened(T[m.n], m) end; T[m.n] = m
 end
 -- what I heard last is kept on disk, so a restart doesn't make me forget the ones that are out
 local savedAt = 0
 local function remember()
   savedAt = os.clock(); local K = {}
-  for n, m in pairs(T) do K[n] = { castle = m.castle, deep = m.deep, n = n, crew = m.crew, stage = m.stage, idle = m.idle, done = m.done, of = m.of, x = m.x, y = m.y, z = m.z, msg = m.msg, far = m.far } end
+  for n, m in pairs(T) do K[n] = { castle = m.castle, deep = m.deep, n = n, crew = m.crew, stage = m.stage, idle = m.idle, done = m.done, of = m.of, x = m.x, y = m.y, z = m.z, msg = m.msg, far = m.far, bad = m.bad, fuel = m.fuel, at = stamp() - (os.clock() - m.t) } end
+  K.log, K.new, K.newAt = LOG, newest, upAt
   local h = fs.open("castle.seen", "w"); if h then h.write(textutils.serialise(K)); h.close() end
 end
 if fs.exists("castle.seen") then
   local h = fs.open("castle.seen", "r"); local K = textutils.unserialise(h.readAll()); h.close()
-  if type(K) == "table" then for _, m in pairs(K) do hear(m) end end
-  for _, m in pairs(T) do m.t = -1e9 end                   -- heard long ago: shown as out working until they say something
+  if type(K) == "table" then for n, m in pairs(K) do if type(n) == "number" then hear(m, true) end end
+    if type(K.log) == "table" then LOG = K.log end if type(K.new) == "table" then newest, upAt = K.new, tonumber(K.newAt) or 0 end end
+  for _, m in pairs(T) do m.t = os.clock() - (m.at and stamp() - m.at or 1e9) end
 end
 local function job(m) return math.max(1, math.min(5, math.floor(m.stage / 100))) end
 local function part(m) if m.idle then return 1 end return math.max(0, math.min(1, (tonumber(m.done) or 0) / math.max(1, tonumber(m.of) or 1))) end
@@ -97,7 +112,7 @@ local function how(m)
   if not m then return "none" end
   if m.bad then return tostring(m.msg):match("^Waiting for") and "wait" or "bad" end
   if m.idle then return "home" end
-  if os.clock() - m.t > 120 then return m.far and "quiet" or "away" end
+  if os.clock() - m.t > 120 then if os.clock() < 120 then return "away" end return m.far and "quiet" or "away" end
   return "ok"
 end
 local TILE = { ok = C.lime, home = C.lightBlue, wait = C.orange, bad = C.red, away = C.green, quiet = C.orange, none = C.blue }
@@ -257,109 +272,145 @@ local function wrap(t, w)
   while #t > w do local cut = w + 1; while cut > w / 2 and t:sub(cut, cut) ~= " " do cut = cut - 1 end if t:sub(cut, cut) ~= " " then cut = w end o[#o + 1] = t:sub(1, cut):gsub("%s+$", ""); t = t:sub(cut + 1) end
   o[#o + 1] = t; return o
 end
-local button, button2
--- the update: first me, then for two hours I tell every turtle that comes home which version is the newest
-local newest, upAt, upNote = nil, nil, nil
+-- the update: first me, then for twelve hours I tell every turtle that comes home which version is the newest
 local function version(f) local r = http.get(WEB .. f .. ".lua"); local t = r and r.readAll(); if r then r.close() end return t and t:match('\nlocal V[^=]*= "([%d.]+)"'), t end
 local function update()
   local mine, text = version("castlestatus"); local c, d = version("castle"), version("deep")
   if not mine or not c or not d then upNote = "GitHub doesn't answer. Try again in a minute."; return end
-  if mine ~= V and #text > 20000 then local h = fs.open("status.go", "w"); h.write("go"); h.close(); h = fs.open("castlestatus.lua", "w"); h.write(text); h.close(); os.reboot() end
-  newest, upAt, upNote = { castle = c, deep = d }, os.clock(), nil
+  if mine ~= V and #text > 20000 then local h = fs.open("status.go", "w"); h.write("go"); h.close(); h = fs.open("castlestatus.lua", "w"); h.write(text); h.close(); remember(); os.reboot() end
+  newest, upAt, upNote = { castle = c, deep = d }, stamp(), nil; remember()
 end
 if fs.exists("status.go") then fs.delete("status.go"); update() end
 local function updateLine()
   if upNote then return upNote end
-  if not newest then return nil end
+  if not newest or stamp() - upAt > 43200 then return nil end
   local want, n = DEEP and newest.deep or newest.castle, 0; for i = 1, crew do if T[i] and T[i].castle == want then n = n + 1 end end
   if n == crew then return "Everything is up to date (" .. want .. ")" end
   return n .. " of " .. crew .. " have " .. want .. (wired and ". The others get it when they come home." or ". I need the wired modem to tell the others.")
 end
-local function news(x, y, w, known)                        -- who needs you, who waits for what, who does what: together, not one by one
-  local groups, order = {}, {}
-  local function add(key, rank, head, colour, n) local g = groups[key]; if not g then g = { rank = rank, head = head, colour = colour, i = #order, who = {} }; groups[key] = g; order[#order + 1] = g end g.who[#g.who + 1] = n; return g end
-  local late = {}
-  for n = 1, crew do local m = T[n]; local k, t = how(m), m and tostring(m.msg or "") or ""
-    if k == "bad" then add("bad" .. t, 1, "NEEDS YOU: " .. t, C.red, n)
-    elseif k == "wait" then local what = t:match("^Waiting for ([^:]+)") or "something"; add("wait" .. what, 2, "The ME is out of " .. what, C.orange, n)
-    elseif k == "quiet" then add(k, 3, "Not heard for a while. Are the chunks loaded?", C.orange, n)
-    elseif k == "ok" then local s, hi = t:gsub(", layer.*$", ""):gsub(", height .*$", ""), tonumber(t:match("height (%d+)"))
-      local g = add(s, 4, s ~= "" and s or "Working", C.lime, n)
-      if hi then g.lo, g.hi = math.min(g.lo or hi, hi), math.max(g.hi or hi, hi); g.head = s .. ", height " .. g.lo .. (g.hi > g.lo and " to " .. g.hi or "") end
-    elseif k == "away" then add(k, 5, "Out working (no ender modem on them)", C.lime, n)
-    elseif k == "none" then add(k, 7, "Not heard yet", C.lightGrey, n) end
-    if m and m.idle then add("home", 6, job(m) == 5 and "Finished" or "Done, waiting for the others", C.lightBlue, n) end
+---------------------------------------------------------------- the dashboard, like the quarry's: a row per turtle, a log, the title bar with the buttons at the bottom
+local touch, showMap = {}, false                            -- what can be tapped: { x1, x2, y1, y2, what }
+local function comma(n) local s = tostring(math.floor(n + 0.5)); while true do local k; s, k = s:gsub("^(%d+)(%d%d%d)", "%1,%2"); if k == 0 then return s end end end
+local function pad(t, w) t = tostring(t); if #t >= w then return t:sub(1, math.max(0, w - 1)) .. " " end return t .. (" "):rep(w - #t) end
+local function ago(s) return s < 100 and math.max(0, math.floor(s)) .. "s" or s < 6000 and math.floor(s / 60) .. "m" or s < 3e6 and math.floor(s / 3600) .. "h" or "-" end
+local function solid(x, y, w, f, c)
+  local n = math.floor(w * math.max(0, math.min(1, f)) + 0.5); if f > 0 and n == 0 then n = 1 end if f < 1 and n == w then n = w - 1 end
+  at(x, y, (" "):rep(n), nil, c); at(x + n, y, (" "):rep(w - n), nil, C.grey)
+end
+local function newer(a, b)                                  -- is version a newer than b?
+  local p, q = {}, {}; for d in tostring(a):gmatch("%d+") do p[#p + 1] = tonumber(d) end for d in tostring(b):gmatch("%d+") do q[#q + 1] = tonumber(d) end
+  for i = 1, math.max(#p, #q) do if (p[i] or 0) ~= (q[i] or 0) then return (p[i] or 0) > (q[i] or 0) end end return false
+end
+local function wanted()                                     -- the version they should have: the one I offer, or the newest I've seen on one of them
+  local v = newest and (DEEP and newest.deep or newest.castle) or nil
+  for n = 1, crew do local m = T[n]; if m and (not v or newer(m.castle, v)) then v = m.castle end end return v
+end
+local INKS = { ok = C.lime, away = C.lime, home = C.lightBlue, wait = C.orange, bad = C.red, quiet = C.red, none = C.lightGrey }
+local function saying(m, k, small)
+  if small and (k == "wait" or k == "bad" or k == "quiet" or k == "home") then return k == "wait" and "Short of items" or k == "bad" and "Needs you" or k == "quiet" and "Silent" or "Done" end
+  if k == "none" then return "Not heard yet" elseif k == "quiet" then return "Silent: are its chunks loaded?" elseif k == "away" then return "Out working"
+  elseif k == "home" then return job(m) == 5 and "Finished" or "Done, waiting for the others" end
+  local t = tostring(m.msg or ""):gsub(", height .*$", ""):gsub(", layer.*$", ""); if k == "wait" then t = t:gsub(": I have.*$", "") end return t ~= "" and t or "Working"
+end
+local function drawLog(x, y, w, h)
+  if h < 2 then return end
+  at(x, y, " LOG ", C.white, C.grey); at(x + 5, y, (" "):rep(w - 5), nil, C.black); local rows = {}
+  for i = #LOG, 1, -1 do
+    local e = LOG[i]; local L = wrap(e.text, w - 9)
+    for j = #L, 1, -1 do table.insert(rows, 1, { j == 1 and e or nil, L[j], e.warn }) end
+    if #rows >= h - 1 then break end
   end
-  table.sort(order, function(a, b) if a.rank ~= b.rank then return a.rank < b.rank end if #a.who ~= #b.who then return #a.who > #b.who end return a.i < b.i end)
-  if known == 0 then local t = air and "Nobody home right now. Turtles without an ender modem only report when they're home." or wired and "I only hear turtles that are home" or "I need a modem"
-    for i, l in ipairs(wrap(t, w)) do at(x, y + i - 1, l, C.orange) end return end
-  for _, g in ipairs(order) do
-    if y > H - 1 then break end
-    at(x, y, " ", nil, g.colour)
-    for i, l in ipairs(wrap(g.head, w - 3)) do if i > 3 or y > H then break end at(x + 2, y, l, g.colour); y = y + 1 end
-    local names = #g.who == crew and "all of them" or (#g.who > 1 and "turtles " or "turtle ") .. list(g.who)
-    for i, l in ipairs(wrap(names, w - 3)) do if i > 2 or y > H then break end at(x + 2, y, l, C.lightGrey); y = y + 1 end
-    y = y + (H > 30 and 1 or 0)
+  while #rows > h - 1 do table.remove(rows, 1) end
+  for i, r in ipairs(rows) do
+    if r[1] then at(x, y + i, pad(ago(stamp() - r[1].t), 5), C.lightGrey); at(x + 5, y + i, pad(r[1].n and "T" .. r[1].n or "ME", 4), C.lightBlue) end
+    at(x + 9, y + i, r[2], r[3] and C.orange or C.white)
   end
+  if #rows == 0 then at(x, y + 1, "Nothing yet", C.lightGrey) end
 end
 local function draw()
-  buf.setVisible(false); buf.setBackgroundColour(C.black); buf.clear()
+  buf.setVisible(false); buf.setBackgroundColour(C.black); buf.clear(); touch = {}
   local F, all, known = sums(); local clock = os.clock()
-  local s = samples[#samples]; if known == crew and (not s or clock - s[1] > 60) then samples[#samples + 1] = { clock, all }; if #samples > 600 then table.remove(samples, 1) end end
   local N = { ok = 0, home = 0, wait = 0, bad = 0, away = 0, quiet = 0, none = 0 }; for n = 1, crew do local k = how(T[n]); N[k] = N[k] + 1 end
-  local now, ready = 5, 0
+  local now, ready, put, of = 5, 0, 0, 0
   for n = 1, crew do local m = T[n]; if m then now = math.min(now, job(m)); if job(m) == 4 and m.idle then ready = ready + 1 end end end
   if known == 0 then now = 1 end
+  for n = 1, crew do local m = T[n]; if m and job(m) == 5 then local o = tonumber(m.of) or 0; of = of + o; put = put + (m.idle and o or math.min(o, tonumber(m.done) or 0)) end end
+  local s = samples[#samples]
+  if known == crew and (not s or clock - s[1] > 60) then samples[#samples + 1] = { clock, all, put }; if #samples > 600 then table.remove(samples, 1) end end
   local done = all >= 0.9999; local yours, next5, high = not DEEP and ready == crew, not DEEP and done, height()
   -- how long still: from how fast it went so far, in the first quarter of an hour from how long it should take
   local eta; local a = samples[1]
-  if yours then samples = {}; eta = "waiting for you" elseif done then eta = "finished"
-  elseif known == 0 then eta = "" elseif a and clock - a[1] > 900 and all - a[2] > 0.002 then eta = "about " .. hm((1 - all) / ((all - a[2]) / (clock - a[1])) / 3600) .. " to go"
-  else local h = 0; for j = 1, 5 do h = h + (1 - F[j]) * HOURS[j] end eta = "about " .. hm(h) .. " to go" end
-  local wide, tall = W >= 110, H >= 36
-  local sw = wide and math.floor(W * 0.27) or W >= 64 and math.floor(W * 0.36) or 0
+  if yours then samples = {}; eta = "-" elseif done then eta = "none" elseif known == 0 then eta = "-"
+  elseif a and clock - a[1] > 900 and all - a[2] > 0.002 then eta = hm((1 - all) / ((all - a[2]) / (clock - a[1])) / 3600)
+  else local h = 0; for j = 1, 5 do h = h + (1 - F[j]) * HOURS[j] end eta = hm(h) end
+  local rate; for i = #samples, 1, -1 do local q = samples[i]; if clock - q[1] >= 600 or i == 1 then if clock - q[1] >= 240 then rate = (put - q[3]) / (clock - q[1]) * 3600 end break end end
+
+  -- on top: how far this job is, and the numbers
+  local f = yours and 1 or F[now]; local pct = math.floor(f * 100) .. "%"
+  local head = (" Crew %d   Job %d of 5   %s "):format(crew, now, JOBS[now]); at(1, 1, head, C.lightGrey); local bw = W - #head - #pct - 2
+  if bw > 9 then solid(#head + 1, 1, bw, f, C.lime) end at(W - #pct, 1, pct, C.white)
   local x = 2
-  if sw > 0 then if DEEP then deepScene(1, 1, sw, H) elseif now == 5 or yours then castleScene(1, 1, sw, H, now == 5 and high or 0) else digScene(1, 1, sw, H, F) end x = sw + 3 end
-  if wide and tall then
-    at(x, 1, "FROM ABOVE", C.lightGrey); at(x + 32, 1, "north up", C.purple); if DEEP then deepMap(x, 2, now) else map(x, 2, now, F, high) end
-    local across, pitch = crew > 32 and 12 or 8, crew > 32 and 3 or 5
-    for n = 1, math.min(crew, 48) do                       -- every turtle a tile, its bar is how far it is with this job
-      local m = T[n]; local k = how(m); local cx, cy = x + (n - 1) % across * pitch, 30 + math.floor((n - 1) / across) * 2
-      at(cx, cy, crew > 32 and ("%2d"):format(n) or (" %2d "):format(n), k == "none" and C.lightGrey or C.black, TILE[k]); bar(cx, cy + 1, pitch - 1, m and upTo(n, now) or 0, TILE[k])
+  local function stat(label, value, c) if x + #label + #value + 1 > W then return end at(x, 2, label, C.lightGrey); at(x + #label + 1, 2, value, c or C.white); x = x + #label + #value + 4 end
+  if now == 5 and of > 0 and not DEEP then stat("Blocks", comma(put) .. " of " .. comma(of)); stat("Per hour", rate and rate > 0 and comma(rate) or "-") end
+  stat("Time left", eta); stat("Working", tostring(N.ok + N.away), C.lime)
+  if N.home > 0 then stat("Done", tostring(N.home), C.lightBlue) end if N.wait > 0 then stat("Short", tostring(N.wait), C.orange) end
+  if N.bad > 0 then stat("Stuck", tostring(N.bad), C.red) end if N.quiet > 0 then stat("Silent", tostring(N.quiet), C.red) end if N.none > 0 then stat("Not heard", tostring(N.none)) end
+
+  -- right: the picture (tap it: from above and back) with the log under it
+  local pw = W >= 110 and 40 or 0; local tw = pw > 0 and W - pw - 3 or W - 1; local cols = crew > H - 6 and tw >= 74 and 2 or 1
+  local rows = math.min(math.ceil(crew / cols), H - 6)
+  if pw > 0 then
+    local px, room = W - pw, H - 4; local ph = showMap and math.min(27, room) or cols == 2 and room or math.min(23, room)
+    if showMap then if ph == 27 then if DEEP then deepMap(px, 3, now) else map(px, 3, now, F, high) end end
+    elseif DEEP then deepScene(px, 3, pw, ph) elseif now == 5 or yours then castleScene(px, 3, pw, ph, now == 5 and high or 0) else digScene(px, 3, pw, ph, F) end
+    at(px, 3, showMap and " FROM ABOVE " or " FROM THE WEST ", C.black, C.lightGrey); touch[#touch + 1] = { px, W, 3, 2 + ph, "picture" }
+    if cols == 1 or showMap then drawLog(px, 4 + ph, pw, H - 5 - ph) end
+  end
+
+  -- the turtles
+  local cw = math.floor((tw - (cols - 1) * 2) / cols); local small = cw < 66; local bl = small and 5 or 12
+  local sw = cw - 3 - bl - 1 - (small and 4 or 7) - (small and 0 or 8) - 5 - 4; local want = wanted()
+  for c = 1, cols do local cx = 1 + (c - 1) * (cw + 2)
+    at(cx, 3, pad("  #", 4) .. pad("STATUS", sw - 1) .. pad(small and "DONE" or "PROGRESS", bl + 1) .. pad(small and "Y" or "HEIGHT", small and 4 or 7) .. (small and "" or pad("FUEL", 8)) .. pad("SEEN", 5) .. "VER", C.lightGrey) end
+  for n = 1, math.min(crew, rows * cols) do
+    local m = T[n]; local k = how(m); local cx, cy = 1 + math.floor((n - 1) / rows) * (cw + 2), 4 + (n - 1) % rows
+    at(cx, cy, ("%3d "):format(n), C.white); at(cx + 4, cy, pad(saying(m, k, small), sw - 1), INKS[k]); local bx = cx + 3 + sw
+    bar(bx, cy, bl, m and part(m) or 0, m and m.idle and C.lightBlue or C.lime, C.grey); bx = bx + bl + 1
+    if m then
+      at(bx, cy, pad(math.floor(m.y), small and 4 or 7), C.white); bx = bx + (small and 4 or 7)
+      if not small then local fu = tonumber(m.fuel); at(bx, cy, pad(fu and comma(fu) or m.fuel and "-" or "?", 8), fu and fu < 500 and C.red or C.white); bx = bx + 8 end
+      at(bx, cy, pad(ago(clock - m.t), 5), k == "quiet" and C.red or C.lightGrey); at(bx + 5, cy, tostring(m.castle):sub(1, 4), m.castle == want and C.lime or C.red)
     end
-    x = x + 43
   end
-  local w = W - x
-  -- the job they're on, in big
-  local f = yours and 1 or F[now]; local pct = math.floor(f * 100); if tall then
-    at(x, 1, yours and "ROOMS READY" or done and (DEEP and "5X5 FINISHED" or "CASTLE FINISHED") or JOBS[now]:upper(), C.yellow); at(x + w - #eta, 1, eta, C.white)
-    big(x, 3, pct .. "%", C.white)
-    local t = yours and "The rooms are done" or done and "All done. Enjoy!" or SAY[now]
-    for i, l in ipairs(wrap(t, w - #(pct .. "%") * 6 - 2)) do at(x + #(pct .. "%") * 6 + 1, 3 + i, l, C.lightGrey) end
-  else at(x, 1, JOBS[now]:upper() .. " " .. pct .. "%", C.yellow); at(x + w - #eta, 1, eta, C.white) end
-  local y = tall and 10 or 3
-  for j = DEEP and 2 or 1, 5 do
-    local c = F[j] >= 1 and C.lime or j == now and C.yellow or C.purple
-    at(x, y, F[j] >= 1 and "\7" or j == now and "\16" or "\183", c); at(x + 2, y, JOBS[j], F[j] >= 1 and C.lightGrey or j == now and C.white or C.purple)
-    bar(x + 10, y, w - 16, F[j], F[j] >= 1 and C.lime or C.yellow); local t = math.floor(F[j] * 100) .. "%"; at(x + w - #t, y, t, F[j] > 0 and C.white or C.purple); y = y + 1
+
+  -- under them: what the ME is short of and who needs you, all of it on one line each
+  local y = 4 + rows; local groups, order = {}, {}
+  local function add(key, rank, c, n) local g = groups[key]; if not g then g = { key = key, rank = rank, c = c, who = {} }; groups[key] = g; order[#order + 1] = g end g.who[#g.who + 1] = n end
+  for n = 1, crew do local m = T[n]; local k, t = how(m), m and tostring(m.msg or "") or ""
+    if k == "bad" then add("Needs you: " .. t, 1, C.red, n) elseif k == "wait" then add("The ME is out of " .. (t:match("^Waiting for ([^:]+)") or "something"), 2, C.orange, n)
+    elseif k == "quiet" then add("Silent, are their chunks loaded?", 3, C.red, n) end end
+  table.sort(order, function(p, q) if p.rank ~= q.rank then return p.rank < q.rank end if #p.who ~= #q.who then return #p.who > #q.who end return p.key < q.key end)
+  local L = {}
+  if yours then L[1] = { "Empty the house on top first, chests too: it gets taken down. Then tap START THE CASTLE twice, or press Y on any turtle.", C.yellow }
+  elseif next5 then L[1] = { "The castle stands! With the blocks for the 5x5 in the ME: tap DIG THE 5x5 twice, or press Y on any turtle.", C.yellow }
+  elseif known == 0 then L[1] = { air and "Nobody heard yet. Turtles without an ender modem only report when they're home." or wired and "I only hear turtles that are home." or "I need a modem.", C.orange } end
+  for _, g in ipairs(order) do L[#L + 1] = { g.key .. " (" .. (#g.who > 1 and "turtles " or "turtle ") .. list(g.who) .. ")", g.c } end
+  if updateLine() then table.insert(L, math.min(#L + 1, 2), { updateLine(), C.lightBlue }) end
+  local last = H - 1
+  for _, l in ipairs(L) do for i, t in ipairs(wrap(l[1], tw - 2)) do if i > 2 or y > last then break end at(2, y, t, l[2]); y = y + 1 end end
+  if pw == 0 or cols == 2 and not showMap then drawLog(2, y + 1, tw - 2, last - y) end
+
+  -- the title bar, on the bottom row: nearest to you
+  at(1, H, (" "):rep(W), nil, C.grey); local name = (DEEP and " 5x5 " or " CASTLE ") .. tostring(want or V) .. " "; at(1, H, name, C.white, C.cyan)
+  local state, sc = "WORKING", C.lime
+  if known == 0 then state, sc = "NOBODY HEARD", C.orange elseif yours or next5 then state, sc = "WAITING FOR YOU", C.yellow elseif done then state, sc = "FINISHED", C.lightBlue
+  elseif N.bad > 0 then state, sc = N.bad .. (N.bad > 1 and " NEED YOU" or " NEEDS YOU"), C.red elseif N.ok + N.away == 0 and N.wait > 0 then state, sc = "OUT OF BLOCKS", C.orange elseif N.ok + N.away == 0 and N.quiet > 0 then state, sc = "SILENT", C.red end
+  at(#name + 2, H, state, sc, C.grey); local r = W + 1
+  local function button(t, bg, what) r = r - #t; if r > #name + #state + 2 then at(r, H, t, C.black, bg); touch[#touch + 1] = { r, r + #t - 1, H, H, what } end r = r - 1 end
+  button(" UPDATE ", C.lightBlue, "update")
+  if yours or next5 then local go = next5 and "deep" or 5
+    if not wired then button(" NO WIRED MODEM ", C.orange, "none") elseif clock < confirm then button(next5 and " SURE? TAP AGAIN " or " HOUSE EMPTY? TAP AGAIN ", C.red, go) else button(next5 and " DIG THE 5x5 " or " START THE CASTLE ", C.lime, go) end
   end
-  y = y + 1; at(x, y, "All", C.white); bar(x + 10, y, w - 16, all, C.lightBlue); local t = math.floor(all * 100) .. "%"; at(x + w - #t, y, t); y = y + 2
-  local cx = x
-  for _, q in ipairs({ { N.ok + N.away, "working", C.lime }, { N.home, "done", C.lightBlue }, { N.wait, "short", C.orange }, { N.bad, "stuck", C.red }, { N.quiet, "quiet", C.orange } }) do
-    if q[1] > 0 then local s = q[1] .. " " .. q[2]; if cx + #s > x + w then break end at(cx, y, s, q[3]); cx = cx + #s + 3 end end
-  y = y + 2; button = nil
-  if yours or next5 then
-    local t = next5 and (not wired and "Press Y on a turtle to start the 5x5" or clock < confirm and "SURE? TAP AGAIN: THEY START DIGGING" or "DIG THE 5x5 UNDER IT")
-      or not wired and "Press Y on a turtle to start the castle" or clock < confirm and "HOUSE EMPTY? TAP AGAIN: IT GOES" or "START THE CASTLE"
-    local c = not wired and C.orange or clock < confirm and C.red or C.lime
-    local pad = math.floor((w - #t) / 2); for i = 0, 2 do at(x, y + i, (" "):rep(w), nil, c) end at(x + pad, y + 1, t, C.black, c)
-    if wired then button = { x, y, x + w - 1, y + 2, next5 and "deep" or 5 } end
-    y = y + 4
-    for _, l in ipairs(wrap(next5 and "The castle stands. When the blocks for the 5x5 are in the ME, tap the button twice, or press Y on any turtle. The turtles get the new program by themselves." or "Empty the house on top first, chests too: it gets taken down. Then tap the button twice, or press Y on any turtle.", w)) do at(x, y, l, C.white); y = y + 1 end
-  else news(x, y, w, known) end
-  local u = updateLine(); local t = " UPDATE "
-  at(1, H, (" "):rep(W)); if u then at(2, H, u:sub(1, W - #t - 4), C.lightGrey) end
-  at(W - #t, H, t, C.black, C.lightBlue); button2 = W - #t
   buf.setVisible(true)
 end
 
@@ -373,10 +424,12 @@ while true do
   if e == "timer" and a == timer then draw(); if os.clock() - savedAt > 30 and next(T) then remember() end timer = os.startTimer(2)
   elseif e == "modem_message" then hear(d)
   elseif e == "timer" and a == pulse then
-    if newest and wired and os.clock() - upAt < 7200 then wired.transmit(CH, CH, { castle = V, update = newest }) end pulse = os.startTimer(0.5)
-  elseif (e == "monitor_touch" or e == "mouse_click") and button2 and c == H and b >= button2 then upNote = "Looking on GitHub..."; draw(); upNote = nil; update(); draw()
-  elseif (e == "monitor_touch" or e == "mouse_click") and button and c >= button[2] and c <= button[4] and b >= button[1] and b <= button[3] then
-    if os.clock() < confirm then confirm = 0; for _ = 1, 3 do wired.transmit(CH, CH, { castle = V, go = button[5] }) end else confirm = os.clock() + 10 end
-    draw()
+    if newest and wired and stamp() - upAt < 43200 then wired.transmit(CH, CH, { castle = V, update = newest }) end pulse = os.startTimer(0.5)
+  elseif e == "monitor_touch" or e == "mouse_click" then
+    for _, q in ipairs(touch) do if b >= q[1] and b <= q[2] and c >= q[3] and c <= q[4] then
+      if q[5] == "picture" then showMap = not showMap
+      elseif q[5] == "update" then upNote = "Looking on GitHub..."; draw(); upNote = nil; update()
+      elseif q[5] ~= "none" then if os.clock() < confirm then confirm = 0; for _ = 1, 3 do wired.transmit(CH, CH, { castle = V, go = q[5] }) end else confirm = os.clock() + 10 end end
+      draw(); break end end
   elseif e == "peripheral" or e == "peripheral_detach" or e == "monitor_resize" or e == "term_resize" then screen() end
 end
