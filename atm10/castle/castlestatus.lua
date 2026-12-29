@@ -1,7 +1,7 @@
 -- castlestatus: the status page of the castle crew, on an advanced monitor (6 wide and 3 high looks best).
 -- The computer stands on the last modem of the crew's row (switched on, red). With an ender modem on it as well it sees the turtles
 -- everywhere; without one only when they're home. The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
-local V, CH = "1.8", 4471
+local V, CH = "1.9", 4471
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -140,9 +140,9 @@ end
 local savedAt = 0
 local function remember()
   savedAt = os.clock(); local K = {}
-  for n, m in pairs(T) do K[n] = { castle = m.castle, deep = m.deep, n = n, crew = m.crew, stage = m.stage, idle = m.idle, done = m.done, of = m.of, x = m.x, y = m.y, z = m.z, msg = m.msg, far = m.far, bad = m.bad, fuel = m.fuel, hist = m.hist and #m.hist > 0 and { m.hist[1], m.hist[#m.hist] } or nil, at = stamp() - (os.clock() - m.t) } end
+  for n, m in pairs(T) do K[n] = { castle = m.castle, deep = m.deep, n = n, crew = m.crew, stage = m.stage, idle = m.idle, done = m.done, of = m.of, x = m.x, y = m.y, z = m.z, msg = m.msg, far = m.far, bad = m.bad, fuel = m.fuel, hist = m.hist and #m.hist > 1 and { m.hist[1], m.hist[#m.hist] } or nil, at = stamp() - (os.clock() - m.t) } end
   K.log, K.new, K.newAt = LOG, newest, upAt
-  local h = fs.open("castle.seen", "w"); if h then h.write(textutils.serialise(K)); h.close() end
+  local ok, text = pcall(textutils.serialise, K); local h = ok and fs.open("castle.seen", "w"); if h then h.write(text); h.close() end
 end
 if fs.exists("castle.seen") then
   local h = fs.open("castle.seen", "r"); local K = textutils.unserialise(h.readAll()); h.close()
@@ -399,6 +399,7 @@ local function hoursLeft(now, F)
   table.sort(speeds); local mid = speeds[math.floor(#speeds / 2) + 1] or 1 / (HOURS[now] * 3600)
   local worst, all, list = 0, 0, {}
   for _, o in ipairs(open) do list[#list + 1] = o[1] / math.max(o[2] or mid, mid / 4); all = all + o[1] / (o[2] or mid) end
+  if #list == 0 then return later end                      -- everybody is waiting for the next job
   table.sort(list, function(p, q) return p > q end); local top = math.max(1, math.floor(#list / 5)); for i = 1, top do worst = worst + list[i] / top end
   if DEEP and now == 2 then worst = math.min(worst, all / crew * 1.25 + 600) end      -- there the others help the slow ones
   return later + worst / 3600
@@ -414,7 +415,7 @@ local function draw()
   local s = samples[#samples]
   if known == crew and (not s or clock - s[1] > 60) then samples[#samples + 1] = { clock, all, put }; if #samples > 600 then table.remove(samples, 1) end end
   local done = all >= 0.9999; local yours, next5, high = not DEEP and ready == crew, not DEEP and done, height()
-  local eta; if yours then samples = {}; eta = "-" elseif done then eta = "none" elseif known == 0 then eta = "-" else eta = "~" .. hm(hoursLeft(now, F)) end
+  local eta; if yours then samples = {}; eta = "-" elseif done then eta = "none" elseif known == 0 then eta = "-" else local ok, h = pcall(hoursLeft, now, F); eta = ok and "~" .. hm(h) or "-" end
   local rate; for i = #samples, 1, -1 do local q = samples[i]; if clock - q[1] >= 600 or i == 1 then if clock - q[1] >= 240 then rate = (put - q[3]) / (clock - q[1]) * 3600 end break end end
 
   -- on top: how far this job is, and the numbers
