@@ -17,7 +17,7 @@ if not fs.exists("deep.state") then
     end
     new[q[2]] = t
   end
-  for _, f in ipairs({ "castle.plan", "castle.log", "castle.old" }) do if fs.exists(f) then fs.delete(f) end end
+  for _, f in ipairs({ "castle.plan", "castle.five", "castle.log", "castle.old" }) do if fs.exists(f) then fs.delete(f) end end
   for f, t in pairs(new) do local h = fs.open(f, "w"); h.write(t); h.close(); if fs.getSize(f) < #t then stop("Not enough room on my disk for " .. f) end end
 end
 local h = fs.open("startup.lua", "w"); h.write('shell.run("deep", "' .. n .. '")'); h.close()

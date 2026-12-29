@@ -8,7 +8,7 @@
 -- With an ender modem on my free side the status page sees me everywhere, without one only when I'm home.
 -- Slot 16 holds one furnace: placed, it shows me which way I'm facing. Where I am I know from my fuel: every move costs 1.
 -- Never move me by hand; to start over from home: rm castle.*  then castle <number>
-local V = "1.3"
+local V = "1.4"
 local FLOORS, CAP = { 54, 44, 34, 24, 4, -6, -16, -26, -36, -56 }, 63
 local HOME_Y, HZ, FURN, LANE = CAP + 1, -16, 16, 100        -- home row z -16, turtle 1 at x 0; lanes at y 100 (out) and 102 (back)
 local STRIPX = -32                                          -- the free column west of the castle
@@ -27,7 +27,7 @@ local FLUID = set("water lava")
 local KEEP = { "^ae2:", "^appflux", "^appmek", "^extendedae", "^advanced_ae", "^megacells", "^computercraft:", "^advancedperipherals:", "^mekanism", "^bigreactors", "^pylons:", "^draconicevolution", "^powah:", "^enderio:", "^industrialforegoing:", "^torchmaster:", "^mysticalag", "^elevatorid", "^functionalstorage", "^sophisticated", "^oritech:", "^modern_industrialization", "^ironfurnaces", "^flux", "^xnet", "^pipez", "^laserio", "^immersive", "^create", "^botany", "^farmingforblockheads",
   "chest$", "barrel", "hopper", "shulker", "furnace$", "smoker$", "anvil", "beacon", "enchanting", "crafting_table", "spawner", "_bed$", "cable", "conduit", "pipe", "dispenser", "dropper", "brewing" }
 local function mine(n)
-  if n:match("ore$") or n:match("^ae2:sky_stone_block") or n:match("raw_[%a_]*block$") or n:match("ore_") then return true end
+  if n:match("[^c]ore$") or n:match("^ae2:sky_stone_block") or n:match("raw_[%a_]*block$") or n:match("[^c]ore_") then return true end
   for _, p in ipairs(KEEP) do if n:match(p) then return false end end
   return true
 end
@@ -304,6 +304,7 @@ local function goHome()               -- from anywhere in my own piece
     if (J() == 1 or J() == 5) and y < HOME_Y then toY(HOME_Y) end      -- up out of the hole I was filling
     if J() == 5 then
       if ops[st.idx + 1] and (ops[st.idx + 1][4] == "f" or ops[st.idx] and ops[st.idx][4] == "f") then toY(y + 1) end
+      local up = math.max(ops[st.idx] and ops[st.idx][7] or 0, ops[st.idx + 1] and ops[st.idx + 1][7] or 0); if y < up then toY(up) end
       toZ(plan.zc); toX(STRIPX)
     elseif y <= CAP then
       if wetJob() and st.phase == "dig" and y == passes(st.room)[st.pass].c and U() ~= SH then   -- back through what's already dug
@@ -511,6 +512,7 @@ end
 local function kindOf(o) if o[4] == "w" then return "rock" end if not o[5] then return nil end return plan.B[o[5]] or "rock" end
 local function carry()                -- what the next jobs need, as much as fits
   local N, order, slots = {}, {}, 0
+  local most = J() == 5 and ops[st.idx + 1] and ops[st.idx + 1][7] and ops[st.idx + 1][2] > 65 and 14 or 11      -- above the ground there's nothing left to dig
   for i = st.idx + 1, #ops do
     local k = kindOf(ops[i])
     if k == "rock" then k = "minecraft:cobblestone" end
@@ -519,7 +521,7 @@ local function carry()                -- what the next jobs need, as much as fit
       local full = false
       for _ = 1, k == "minecraft:cobblestone" and 8 or 1 do
         local h = N[k] or 0
-        if h % 64 == 0 then if slots >= 11 then full = true break end slots = slots + 1 end
+        if h % 64 == 0 then if slots >= most then full = true break end slots = slots + 1 end
         if h == 0 then order[#order + 1] = k end
         N[k] = h + 1
       end
@@ -575,6 +577,7 @@ local function goTo(o)
     toY(ty); if plan.south then toZ(tz) else toX(tx) end toX(tx); toZ(tz)
     return
   end
+  if o[7] and (x ~= tx or z ~= tz) and y > (what == "f" and ty + 1 or ty) and y >= o[7] then toX(tx); toZ(tz) end      -- high up: first across, then down
   if what == "m" then toY(ty); toX(tx); toZ(tz); return end
   if what == "f" and y == ty and z == tz and tx > x and st.idx > 0 and ops[st.idx][4] == "f" then toX(tx); return end      -- slabs go from west to east
   local over = what == "f" and ty + 1 or ty
@@ -585,19 +588,57 @@ local function goTo(o)
 end
 local function part() if J() == 1 then return "Filling the river" end if J() == 4 then return "Finishing room " .. math.max(1, roomOf(ops[st.idx + 1][2] - 1)) end
   local o = ops[st.idx + 1]; return o[4] == "c" and "Clearing the land" or o[4] == "w" and "Filling holes under the castle" or "Building the castle, height " .. (o[4] == "f" and o[2] or o[2] - 1) end
+-- a better order for the castle: a few layers of one wall at a time, not every layer across all of it. What's done stays done.
+local function key(o) return table.concat({ o[1], o[2], o[3], o[4], o[5] or "", o[6] or "" }, ",") end
+local function betterOrder()
+  if J() ~= 5 or fs.exists("castle.five") or not http or st.idx >= #ops then return end
+  local r = http.get(WEB .. "order/" .. st.n .. ".txt"); if not r then return end
+  local t = r.readAll(); r.close(); local L, n = {}, tonumber(t:match("^castle (%d+)"))
+  if not n or not t:match("\nend%s*$") then return end
+  local done, have, all = {}, {}, 0; for i = 1, #ops do if ops[i][4] ~= "m" then local q = key(ops[i]); if i <= st.idx then done[q] = true end have[q] = true; all = all + 1 end end
+  local new, five, count = {}, {}, 0
+  for a, b, c, w, r2 in t:gmatch("\n(%-?%d+),(%-?%d+),(%-?%d+),(%a)([^\n\r]*)") do
+    local q, g, s = r2:match("^,?(%d*),?(%d*),?(%d*)$"); new[#new + 1] = { tonumber(a), tonumber(b), tonumber(c), w, tonumber(q or ""), tonumber(g or ""), tonumber(s or "") } end
+  if #new ~= n then return end
+  for _, o in ipairs(new) do if o[4] ~= "m" then if not have[key(o)] then return end count = count + 1 end end
+  if count ~= all then return end                              -- not exactly my blocks: leave it
+  for i = 1, st.idx do five[i] = ops[i] end
+  local i, hop = 1, {}                                      -- hop: the way over to the next piece, only when something is left to do there
+  local function put5(o) for _, q in ipairs(hop) do if q[7] == o[7] then five[#five + 1] = q end end; hop = {}; five[#five + 1] = o end
+  while i <= n do local o = new[i]
+    if o[4] == "m" and new[i + 2] and new[i + 2][4] == "u" then      -- a stair with its way there and back
+      if not done[key(new[i + 2])] then for j = i, i + 4 do put5(new[j]) end end
+      i = i + 5
+    elseif o[4] == "m" then hop = { o, new[i + 1] }; i = i + 2
+    else if not done[key(o)] then put5(o) end i = i + 1 end
+    if i % 500 == 0 then sleep(0) end
+  end
+  local h = fs.open("castle.five.new", "w"); if not h then return end
+  h.writeLine("castle " .. #five); for _, o in ipairs(five) do h.writeLine((("%d,%d,%d,%s,%s,%s,%s"):format(o[1], o[2], o[3], o[4], o[5] or "", o[6] or "", o[7] or ""):gsub(",+$", ""))) end; h.writeLine("end"); h.close()
+  fs.move("castle.five.new", "castle.five"); ops = five; print("New building order: fewer long flights")
+  load()                                                    -- the bag was packed for the old one
+end
 local function building()
   while st.idx < #ops do
     local o = ops[st.idx + 1]; local k = kindOf(o)
     local lack = k and not find(k == "rock" and FILL or k)
-    if lack or turtle.getFuelLevel() < 700 or free() < 2 and o[4] ~= "m" or st.fresh then
+    local inStair = false
+    if o[7] then
+      local function is2(j, w) local q = ops[st.idx + 1 + j]; return q and q[4] == w end
+      inStair = o[4] == "u" or o[4] == "m" and (is2(1, "u") or is2(-1, "u") or is2(-1, "m") and is2(-2, "u"))
+      if o[4] == "m" and not inStair then for j = 2, 5 do local q = ops[st.idx + j]; if not q then break end if q[4] ~= "m" then if q[4] == "u" then k = kindOf(q); lack = k and not find(k) end break end end end
+    end
+    if lack or not inStair and turtle.getFuelLevel() < 700 or not (o[7] and o[2] > 65) and not inStair and free() < 2 and o[4] ~= "m" or st.fresh then
       if not (x == st.n - 1 and z == HZ) then say("Going home for " .. (lack and short(k == "rock" and FILL or k) or "a break")) end
-      goHome(); load(); st.fresh = nil
+      goHome(); load(); betterOrder(); if st.fresh then st.fresh = nil; save() end
+      o = ops[st.idx + 1]; k = kindOf(o)
     end
     say(part())
     if z == HZ or onWay() and not (J() == 5 and x == STRIPX and z == plan.zc) then
       flyOut()
-      if J() == 5 then toY((o[4] == "c" or o[4] == "w") and o[2] or o[2] + 1); toZ(o[3]) end
+      if J() == 5 then toY(o[7] or (o[4] == "c" or o[4] == "w") and o[2] or o[2] + 1); toZ(o[3]); if o[7] then toX(o[1]) end end
     end
+    if J() == 5 and o[7] and x == STRIPX then if y < o[7] then toY(o[7]) end toZ(o[3]); toX(o[1]) end      -- a restart caught me on the way up beside the castle: first above what stands
     goTo(o)
     if o[6] then face(o[6]) end
     local ok, why = true, nil
@@ -718,12 +759,20 @@ local function readPlan()
   if c[1] ~= "crew" or d[1] ~= "dig" or b[1] ~= "blocks" then h.close(); return nil end
   table.remove(b, 1); b[0] = "rock"
   local p = { crew = c[2], south = d[2] == 1, za = d[3], rows = d[4], len = d[5], zc = s[2], clear = s[3], B = b }
+  local function op(line)
+    local a, b2, c2, w, r = line:match("^(%-?%d+),(%-?%d+),(%-?%d+),(%a)(.*)$"); if not a then return nil end
+    local q, g, u = r:match("^,?(%d*),?(%d*),?(%d*)$"); return { tonumber(a), tonumber(b2), tonumber(c2), w, tonumber(q or ""), tonumber(g or ""), tonumber(u or "") }
+  end
   return p, function(stage)           -- the list for that job (only one in memory)
+    if stage == 5 and fs.exists("castle.five") then      -- the better order
+      h.close(); local g, L = fs.open("castle.five", "r"), {}; g.readLine()
+      for line in g.readLine do local o = op(line); if o then L[#L + 1] = o end end
+      g.close(); return L
+    end
     for _, k in ipairs({ 1, 4, 5 }) do
       local n = words()[2]; local L = k == stage and {} or nil
       for i = 1, n do local line = h.readLine(); if L then
-        local a, b2, c2, w, r = line:match("^(%-?%d+),(%-?%d+),(%-?%d+),(%a)(.*)$"); local o = { tonumber(a), tonumber(b2), tonumber(c2), w }
-        local q, g = r:match("^,(%d*),?(%d*)$"); o[5], o[6] = tonumber(q or ""), tonumber(g or ""); L[i] = o end end
+        L[i] = op(line) end end
       if L then h.close(); return L end
     end
   end
@@ -763,7 +812,7 @@ if fresh then
   if not n or n < 1 or n > p.crew or not JOBS[stage] then stop("Usage: castle <number>   (1 to " .. p.crew .. ")") end
   if not tidy() then stop("Put one furnace in slot 16.") end
   if turtle.getFuelLevel() == "unlimited" then stop("Fuel is switched off here; I need it to know where I am.") end
-  for _, l in ipairs({ "castle.log", "castle.old", "castle.state", "castle.new" }) do if fs.exists(l) then fs.delete(l) end end
+  for _, l in ipairs({ "castle.log", "castle.old", "castle.state", "castle.new", "castle.five" }) do if fs.exists(l) then fs.delete(l) end end
   st = { n = n, crew = p.crew, stage = stage * 100, room = stage == 2 and 1 or 0, pass = stage == 2 and 1 or 0, phase = stage == 2 and "dig" or "list", idx = 0, try = 0, fresh = true }
   x, y, z = n - 1, HOME_Y, HZ
   modems(); if not wired then stop("I must stand on the wired modem of my home spot, and it must be on (red).") end
