@@ -1,7 +1,7 @@
 -- castlestatus: the status page of the castle crew, on an advanced monitor (6 wide and 3 high looks best).
 -- The computer stands on the last modem of the crew's row (switched on, red). With an ender modem on it as well it sees the turtles
 -- everywhere; without one only when they're home. The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
-local V, CH = "1.7", 4471
+local V, CH = "1.8", 4471
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -11,7 +11,7 @@ local TOP, GROUND, SOUTH = 306, 63, 13                     -- turtles 1 to 13 di
 -- the 5x5 job: other names, other rooms, and strips that run west to east, the first one in the north
 local DEEP, LANE, PASSES, SUM = false, {}, { 0, 0, 0, 0, 0, 0, 0 }, 0
 local function deepMode()
-  DEEP = true; JOBS = { "", "Digging", "Drying", "Building", "Finish" }; HOURS = { 0, 5.6, 2.2, 3.3, 1.9 }
+  DEEP = true; JOBS = { "", "Digging", "Drying", "Building", "Finish" }; HOURS = { 0, 5.2, 1.8, 1.7, 1.9 }
   SAY = { "", "Digging out the 5x5 under the castle", "Looking for leaks and closing them", "Floors, ceilings and the tall room", "Quartz walls and gold, and the old rooms" }
   FLOORS = { 63, 54, 44, 34, 24, 4, -6, -56 }; local z = -16
   for i = 1, 48 do for _ = 1, tonumber(("111111111111111233323333233323333111111111111111"):sub(i, i)) do LANE[z] = i; z = z + 1 end end
@@ -128,14 +128,19 @@ local function hear(m, old)
   if m.deep and not DEEP then deepMode(); T = {}; samples = {} elseif DEEP and not m.deep then return end
   crew = math.max(1, math.min(64, tonumber(m.crew) or crew)); if not home(m) then m.far = true end
   m.t = os.clock(); if T[m.n] and T[m.n].far then m.far = true end
-  if T[m.n] and not old then happened(T[m.n], m) end; T[m.n] = m
+  if T[m.n] and not old then happened(T[m.n], m) end
+  -- how far it was when, for the time left: once a minute, the last half hour
+  local p, was = T[m.n], stamp(); if not old then m.hist = p and p.stage == m.stage and p.hist or {} elseif type(m.hist) ~= "table" then m.hist = {} end
+  local h, d = m.hist, math.max(0, math.min(1, (tonumber(m.done) or 0) / math.max(1, tonumber(m.of) or 1)))
+  if not old and (#h == 0 or was - h[#h][1] >= 60) then h[#h + 1] = { was, d }; if #h > 41 then table.remove(h, 1) end end
+  T[m.n] = m
   if DEEP and not old and BOARD.heard(m) then keepBoard() end
 end
 -- what I heard last is kept on disk, so a restart doesn't make me forget the ones that are out
 local savedAt = 0
 local function remember()
   savedAt = os.clock(); local K = {}
-  for n, m in pairs(T) do K[n] = { castle = m.castle, deep = m.deep, n = n, crew = m.crew, stage = m.stage, idle = m.idle, done = m.done, of = m.of, x = m.x, y = m.y, z = m.z, msg = m.msg, far = m.far, bad = m.bad, fuel = m.fuel, at = stamp() - (os.clock() - m.t) } end
+  for n, m in pairs(T) do K[n] = { castle = m.castle, deep = m.deep, n = n, crew = m.crew, stage = m.stage, idle = m.idle, done = m.done, of = m.of, x = m.x, y = m.y, z = m.z, msg = m.msg, far = m.far, bad = m.bad, fuel = m.fuel, hist = m.hist and #m.hist > 0 and { m.hist[1], m.hist[#m.hist] } or nil, at = stamp() - (os.clock() - m.t) } end
   K.log, K.new, K.newAt = LOG, newest, upAt
   local h = fs.open("castle.seen", "w"); if h then h.write(textutils.serialise(K)); h.close() end
 end
@@ -383,6 +388,21 @@ local function drawLog(x, y, w, h)
   end
   if #rows == 0 then at(x, y + 1, "Nothing yet", C.lightGrey) end
 end
+-- how long still: this job is done when its slowest turtle is, each at the speed it had in the last half hour. Then the jobs after it
+local function hoursLeft(now, F)
+  local later, speeds, open = 0, {}, {}; for j = now + 1, 5 do later = later + HOURS[j] end
+  if now == 3 then return later + (1 - F[3]) * HOURS[3] end
+  for n = 1, crew do local m = T[n]
+    if not m then open[#open + 1] = { 1 } elseif job(m) == now and not m.idle then
+      local h = m.hist or {}; local a, b = h[1], h[#h]; local v = a and b[1] - a[1] >= 240 and b[2] > a[2] and (b[2] - a[2]) / (b[1] - a[1]) or nil
+      open[#open + 1] = { 1 - part(m), v }; if v then speeds[#speeds + 1] = v end end end
+  table.sort(speeds); local mid = speeds[math.floor(#speeds / 2) + 1] or 1 / (HOURS[now] * 3600)
+  local worst, all, list = 0, 0, {}
+  for _, o in ipairs(open) do list[#list + 1] = o[1] / math.max(o[2] or mid, mid / 4); all = all + o[1] / (o[2] or mid) end
+  table.sort(list, function(p, q) return p > q end); local top = math.max(1, math.floor(#list / 5)); for i = 1, top do worst = worst + list[i] / top end
+  if DEEP and now == 2 then worst = math.min(worst, all / crew * 1.25 + 600) end      -- there the others help the slow ones
+  return later + worst / 3600
+end
 local function draw()
   buf.setVisible(false); buf.setBackgroundColour(C.black); buf.clear(); touch = {}
   local F, all, known = sums(); local clock = os.clock()
@@ -394,11 +414,7 @@ local function draw()
   local s = samples[#samples]
   if known == crew and (not s or clock - s[1] > 60) then samples[#samples + 1] = { clock, all, put }; if #samples > 600 then table.remove(samples, 1) end end
   local done = all >= 0.9999; local yours, next5, high = not DEEP and ready == crew, not DEEP and done, height()
-  -- how long still: from how fast it went so far, in the first quarter of an hour from how long it should take
-  local eta; local a = samples[1]
-  if yours then samples = {}; eta = "-" elseif done then eta = "none" elseif known == 0 then eta = "-"
-  elseif a and clock - a[1] > 900 and all - a[2] > 0.002 then eta = hm((1 - all) / ((all - a[2]) / (clock - a[1])) / 3600)
-  else local h = 0; for j = 1, 5 do h = h + (1 - F[j]) * HOURS[j] end eta = hm(h) end
+  local eta; if yours then samples = {}; eta = "-" elseif done then eta = "none" elseif known == 0 then eta = "-" else eta = "~" .. hm(hoursLeft(now, F)) end
   local rate; for i = #samples, 1, -1 do local q = samples[i]; if clock - q[1] >= 600 or i == 1 then if clock - q[1] >= 240 then rate = (put - q[3]) / (clock - q[1]) * 3600 end break end end
 
   -- on top: how far this job is, and the numbers

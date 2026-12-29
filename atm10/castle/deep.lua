@@ -9,7 +9,7 @@
 -- While digging I carry a trash can, if the ME has one: stone the ME has plenty of goes in there, so I needn't fly home. Ores never do.
 -- Slot 16 holds one furnace: placed, it shows me which way I'm facing. Where I am I know from my fuel: every move costs 1.
 -- Never move me by hand; to start over from home: rm deep.*  is NOT enough (it would take deep.lua too): rm deep.state  then deep <number>
-local V = "1.3"
+local V = "1.4"
 local ROOMS, PARTS, OPEN = { 54, 44, 34, 24, 4, -6, -56 }, { 54, 44, 34, 24, 4, -6, -24, -42, -56 }, { [-24] = true, [-42] = true }      -- for the digging the tall room is cut in three; no floor between those parts
 local FLOORS, CAP = ROOMS, 63
 local own, away, enter, leave                          -- my own plan (plan is the strip I'm working on)
@@ -218,9 +218,11 @@ local function onWay() return y > CAP end
 ---------------------------------------------------------------- the ME: straight through the modem under me
 local bridge
 local function dock()
+  local try = 0
   while true do
-    modems(); bridge = peripheral.find("me_bridge")
-    if not wired then say("I need the wired modem under me, switched on: right-click it so it turns red.", true); sleep(3)
+    modems(); bridge = peripheral.find("me_bridge"); try = try + 1
+    if not (wired and bridge) and try <= 12 then sleep(0.25)
+    elseif not wired then say("I need the wired modem under me, switched on: right-click it so it turns red.", true); sleep(3)
     elseif not bridge then say("I can't see the ME Bridge. Right-click the modem that touches it, so it turns red.", true); sleep(3)
     else return wired.getNameLocal() end
   end
