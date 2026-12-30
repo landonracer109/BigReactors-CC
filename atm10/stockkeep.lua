@@ -11,6 +11,8 @@
 --           the ME, or with the Planted button on the seed's page. Augments are on their own tab
 --   Fusion  orders Draconic Evolution fusion crafts from the computer at the Fusion Crafting Core
 --           (its own program, fusion.lua). It shows what a craft takes and what is short first
+--   Modules every Draconic Evolution module and the potions they need: what each takes, how many you can make (counting every
+--           step the ME would craft on the way), and which still have no pattern in the ME. Make orders them once; Keep stocked puts one on the Stock list
 --   Castle  every block the castle and the 5x5 under it still take: need / have / short, and what the missing ones are
 --           made of. The turtles report what they have placed (ender modem, channel 4471), so NEED goes down as they build.
 --           Tap a row to craft what is missing (it goes on your Stock list)
@@ -24,7 +26,7 @@
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.26"
+local VERSION = "v1.28"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -104,11 +106,20 @@ local ui = { hits = {}, page = {}, mode = {}, rows = {}, search = "", message = 
              confirm = nil, confirmAt = 0, item = {}, back = {} }
 
 local function keyOf(it) return it.name .. "|" .. (it.nbt or "") end
+-- which potion it is: "!strength", "!!strength" for a splash potion, "!mod:name" for a mod's own (their names don't tell Strength from Strength II)
+local function potion(it)
+  local mark = it.name == "minecraft:potion" and "!" or it.name == "minecraft:splash_potion" and "!!"
+  if not mark or type(it.components) ~= "table" then return end
+  local v = it.components["minecraft:potion_contents"] or it.components.potion_contents
+  if type(v) == "table" then v = v.potion end
+  local id = type(v) == "string" and (v:match("minecraft:([%w_]+)") or v:match("[%w_]+:[%w_]+") or v:match("^[%w_]+$"))
+  return id and mark .. id
+end
 local function clean(it)
   local label = tostring(it.displayName or it.name):gsub("^%s*%[(.*)%]%s*$", "%1")
   label = label:gsub("\194\167.", ""):gsub("[\128-\255]+", "?")
   return { key = keyOf(it), name = it.name, nbt = it.nbt, label = label,
-           count = tonumber(it.count) or 0, max = tonumber(it.maxStackSize) or 64 }
+           count = tonumber(it.count) or 0, max = tonumber(it.maxStackSize) or 64, pot = potion(it) }
 end
 local function reindex() byKey = {}; for _, e in ipairs(LIST) do byKey[e.key] = e end end
 local function saveList() save(LIST_FILE, LIST) end
@@ -151,7 +162,7 @@ local function needAll()
   if hasReserve() then return true end
   for _, e in ipairs(LIST) do if e.how == "all" then return true end end
   for _, e in ipairs(LIST) do if online and not can[e.key] then return true end end
-  for _, m in pairs(ui.mode) do if m == "trends" or m == "addall" or m == "castle" or m == "seeds" then return true end end
+  for _, m in pairs(ui.mode) do if m == "trends" or m == "addall" or m == "castle" or m == "seeds" or m == "modules" then return true end end
 end
 
 -- a crop's essence in the ME means it grows here (inferium comes from every crop, so it says nothing)
@@ -220,10 +231,10 @@ local function setback(e, text, smaller)
   local s = st(e)
   s.jobId, s.job = nil, nil
   s.text, s.col = text, C.orange
-  if smaller and (s.asked or 1) > 1 then
+  if smaller and not e.craft and (s.asked or 1) > 1 then
     s.part = math.max(1, math.floor(s.asked / 4)); s.tryAfter = os.clock() + CFG.check
   else
-    s.wait = math.min(CFG.retryMax, (s.wait or CFG.retry / 2) * 2); s.tryAfter = os.clock() + s.wait
+    s.wait = math.min(e.craft and CFG.retry or CFG.retryMax, (s.wait or CFG.retry / 2) * 2); s.tryAfter = os.clock() + s.wait
   end
   if s.logged ~= text then s.logged = text; log(e.label .. ": " .. text) end
 end
@@ -250,14 +261,19 @@ local function first(list)
 end
 
 -- events from the bridge about a craft this program asked for
+local mods = {}                            -- the Modules page (its list and code are further down)
 local function jobEvent(isError, id, what)
-  for _, e in ipairs(LIST) do
+  local rows = {}
+  for _, e in ipairs(LIST) do rows[#rows + 1] = e end
+  for _, e in ipairs(mods.orders) do rows[#rows + 1] = e end
+  for _, e in ipairs(rows) do
     local s = st(e)
     if s.jobId == id then
       if what == "CRAFTING_STARTED" then
         s.jobId = nil
         s.running, s.ranAt, s.ranHave = true, os.clock(), haveOf(e) or 0
         s.text, s.col = "crafting " .. compact(s.asked), C.yellow
+        if e.craft then e.going, s.running = true, nil; mods.save() end
         -- a craft may not take a "reserve" item below its amount
         local ok, used = pcall(s.job.getUsedItems)
         for _, it in pairs(ok and type(used) == "table" and used or {}) do
@@ -314,6 +330,8 @@ local function work()
   end
   local room = #cpus - busy - (#cpus > 1 and CFG.freeCPUs or 0)
   for _, e in ipairs(LIST) do if st(e).jobId then room = room - 1 end end   -- still being planned
+  for _, e in ipairs(mods.orders) do if st(e).jobId then room = room - 1 end end
+  room = mods.work(now, crafting, room)
   local want = {}
   for _, e in ipairs(LIST) do
     local s, have = st(e), haveOf(e)
@@ -410,7 +428,7 @@ end
 
 --------------------------------------------------------------------------------------- the screens
 local MODES = { { "home", " Home " }, { "stock", " Stock " }, { "add", " Add " }, { "trends", " Trends " },
-                { "seeds", " Seeds " }, { "castle", " Castle " }, { "fusion", " Fusion " } }
+                { "seeds", " Seeds " }, { "castle", " Castle " }, { "fusion", " Fusion " }, { "modules", " Modules " } }
 
 local rowBg                               -- the background of the row being drawn
 local function put(m, x, y, text, fg, bg)
@@ -1090,6 +1108,386 @@ function drawFusion(m, name, w, h, hits, mode)
   if w >= 46 then button(m, hits, 37, h, state.paused and " Resume " or " Pause ", state.paused and C.lime or C.yellow, "fusioncmd", { what = "pause", on = not state.paused }, C.black) end
 end
 
+------------------------------------------------------------------------------- the modules page
+-- Every Draconic Evolution module and what it is made of (from the mod's own recipes). @ = a module, de: = Draconic Evolution,
+-- ! = a potion and !! = a splash potion. The potions are brewed 3 at a time in Industrial Foregoing Potion Brewers.
+mods.list = {
+  { 1, "de:module_core", "Module Core", "4*iron_ingot 2*redstone 2*gold_ingot 1*de:draconium_ingot" },
+  { 1, "@draconium_damage", "Damage Module", "2*iron_ingot 2*!strength 2*gold_ingot 2*glowstone_dust 1*de:module_core" },
+  { 1, "@draconium_speed", "Speed Module", "4*iron_ingot 2*!swiftness 2*clock 1*de:module_core" },
+  { 1, "@draconium_aoe", "AOE Module", "4*piston 2*de:draconium_ingot 2*de:draconium_core 1*de:module_core" },
+  { 1, "@draconium_energy", "Energy Module", "6*redstone_block 2*iron_ingot 1*de:module_core" },
+  { 1, "@draconium_jump", "Jump Module", "2*iron_ingot 2*!leaping 2*gold_ingot 2*glowstone_dust 1*de:module_core" },
+  { 1, "@draconium_auto_feed", "Auto Feed Module", "4*iron_ingot 1*golden_apple 2*cookie 1*de:module_core 1*de:draconium_core" },
+  { 2, "@wyvern_damage", "Wyvern Damage Module", "4*de:draconium_ingot 2*!strong_strength 2*@draconium_damage 1*de:draconium_core" },
+  { 2, "@wyvern_speed", "Wyvern Speed Module", "6*de:draconium_ingot 2*@draconium_speed 1*de:draconium_core" },
+  { 2, "@wyvern_aoe", "Wyvern AOE Module", "4*de:draconium_ingot 2*netherite_scrap 2*@draconium_aoe 1*de:wyvern_core" },
+  { 2, "@wyvern_energy", "Wyvern Energy Module", "6*de:draconium_ingot 2*@draconium_energy 1*de:draconium_core" },
+  { 2, "@wyvern_energy_link", "Wireless Energy Link", "4*de:draconium_ingot 1*end_crystal 2*de:basic_wireless_crystal 1*de:module_core 1*de:wyvern_core" },
+  { 2, "@wyvern_shield_capacity", "Wyvern Shield Capacity Module", "4*de:draconium_ingot 2*netherite_scrap 2*glowstone_dust 1*de:module_core" },
+  { 2, "@wyvern_large_shield_capacity", "Wyvern Large Shield Capacity Module", "5*@wyvern_shield_capacity 4*de:draconium_core" },
+  { 2, "@wyvern_shield_recovery", "Wyvern Shield Recovery Module", "4*de:draconium_ingot 2*netherite_scrap 2*redstone 1*de:module_core" },
+  { 2, "@wyvern_shield_control", "Wyvern Shield Control Module", "4*diamond 1*de:dragon_heart 2*de:wyvern_core 1*de:module_core 1*de:particle_generator" },
+  { 2, "@wyvern_flight", "Wyvern Flight Module", "4*de:draconium_ingot 1*elytra 2*de:draconium_core 1*de:module_core 1*firework_rocket" },
+  { 2, "@wyvern_jump", "Wyvern Jump Module", "4*de:draconium_ingot 2*!strong_leaping 2*@draconium_jump 1*de:draconium_core" },
+  { 2, "@wyvern_undying", "Wyvern Undying Module", "4*de:draconium_ingot 1*totem_of_undying 2*de:draconium_core 1*de:module_core 1*@wyvern_shield_capacity" },
+  { 2, "@wyvern_auto_feed", "Wyvern Auto Feed Module", "4*de:draconium_ingot 2*cookie 2*de:draconium_core 1*@draconium_auto_feed" },
+  { 2, "@wyvern_ender_collection", "Ender Collection Module", "4*ender_eye 1*de:draconium_core 2*de:draconium_ingot 1*de:module_core 1*ender_chest" },
+  { 2, "@wyvern_tree_harvest", "Wyvern Tree Harvester", "4*de:draconium_ingot 2*diamond_axe 2*de:draconium_core 1*de:module_core" },
+  { 2, "@wyvern_proj_damage", "Wyvern Projectile Damage Module", "4*de:draconium_ingot 1*!!strong_strength 2*de:draconium_core 1*de:module_core 1*arrow" },
+  { 2, "@wyvern_proj_velocity", "Wyvern Projectile Velocity Module", "4*de:draconium_ingot 1*!!strong_swiftness 2*de:draconium_core 1*de:module_core 1*arrow" },
+  { 2, "@wyvern_proj_accuracy", "Wyvern Projectile Accuracy Module", "4*de:draconium_ingot 1*target 2*de:draconium_core 1*de:module_core 1*arrow" },
+  { 2, "@wyvern_proj_penetration", "Wyvern Projectile Penetration Module", "4*de:draconium_ingot 1*shield 2*de:draconium_core 1*de:module_core 1*arrow" },
+  { 2, "@wyvern_proj_grav_comp", "Wyvern Projectile Gravity Compensation Module", "4*de:draconium_ingot 1*!!long_slow_falling 2*de:draconium_core 1*de:module_core 1*arrow" },
+  { 2, "@wyvern_aqua_adapt", "Aqua Adept Module", "4*de:draconium_ingot 1*heart_of_the_sea 2*de:draconium_core 1*de:module_core 1*iron_pickaxe" },
+  { 2, "@wyvern_auto_fire", "Auto Fire Module", "4*de:draconium_ingot 1*clock 2*de:draconium_core 1*de:module_core 1*bow" },
+  { 2, "@wyvern_hill_step", "Hill Step Module", "3*de:draconium_ingot 1*golden_boots 2*de:draconium_core 1*de:module_core 2*piston" },
+  { 2, "@wyvern_junk_filter", "Selective Incineration Module", "4*de:draconium_ingot 1*lava_bucket 2*de:draconium_core 1*de:module_core 1*redstone" },
+  { 2, "@wyvern_mining_stability", "Mining Stabilizer Module", "4*de:draconium_ingot 1*phantom_membrane 2*de:draconium_core 1*de:module_core 1*golden_pickaxe" },
+  { 2, "@wyvern_night_vision", "Night Vision Module", "4*de:draconium_ingot 2*!night_vision 2*de:draconium_core 1*de:module_core" },
+  { 3, "@draconic_damage", "Draconic Damage Module", "4*de:awakened_draconium_nugget 2*dragon_breath 2*@wyvern_damage 1*de:wyvern_core" },
+  { 3, "@draconic_speed", "Draconic Speed Module", "6*de:awakened_draconium_nugget 2*@wyvern_speed 1*de:wyvern_core" },
+  { 3, "@draconic_aoe", "Draconic AOE Module", "4*netherite_ingot 2*de:awakened_draconium_ingot 2*@wyvern_aoe 1*de:awakened_core" },
+  { 3, "@draconic_energy", "Draconic Energy Module", "6*de:awakened_draconium_nugget 2*@wyvern_energy 1*de:wyvern_core" },
+  { 3, "@draconic_energy_link", "Quantum Energy Tunnel", "4*de:awakened_draconium_ingot 1*end_crystal 2*de:wyvern_wireless_crystal 1*@wyvern_energy_link 1*de:awakened_core" },
+  { 3, "@draconic_shield_capacity", "Draconic Shield Capacity Module", "4*netherite_ingot 1*de:draconium_core 2*de:awakened_draconium_ingot 1*@wyvern_shield_capacity 1*de:wyvern_core" },
+  { 3, "@draconic_large_shield_capacity", "Draconic Large Shield Capacity Module", "5*@draconic_shield_capacity 4*de:draconium_core" },
+  { 3, "@draconic_shield_recovery", "Draconic Shield Recovery Module", "4*netherite_ingot 1*de:draconium_core 2*de:awakened_draconium_ingot 1*@wyvern_shield_recovery 1*de:wyvern_core" },
+  { 3, "@draconic_shield_control", "Draconic Shield Control Module", "4*emerald 2*netherite_ingot 2*de:awakened_core 1*@wyvern_shield_control" },
+  { 3, "@draconic_flight", "Draconic Flight Module", "4*de:awakened_draconium_ingot 1*!slow_falling 2*de:wyvern_core 1*@wyvern_flight 1*firework_rocket" },
+  { 3, "@draconic_jump", "Draconic Jump Module", "6*de:awakened_draconium_nugget 2*@wyvern_jump 1*de:wyvern_core" },
+  { 3, "@draconic_undying", "Draconic Undying Module", "4*de:awakened_draconium_ingot 1*!strong_healing 2*de:wyvern_core 1*@wyvern_undying 1*@draconic_shield_capacity" },
+  { 3, "@draconic_auto_feed", "Draconic Auto Feed Module", "4*de:awakened_draconium_nugget 2*cookie 2*de:draconium_core 1*@wyvern_auto_feed" },
+  { 3, "@draconic_ender_collection", "Filterable Ender Collection Module", "4*de:awakened_draconium_nugget 1*de:draconium_core 2*comparator 1*@wyvern_ender_collection 1*chest" },
+  { 3, "@draconic_tree_harvest", "Draconic Forest Reduction Assistant", "4*de:awakened_draconium_ingot 1*de:draconium_core 2*netherite_ingot 1*@wyvern_tree_harvest 1*de:wyvern_core" },
+  { 3, "@draconic_proj_damage", "Draconic Projectile Damage Module", "6*de:awakened_draconium_nugget 2*@wyvern_proj_damage 1*de:wyvern_core" },
+  { 3, "@draconic_proj_velocity", "Draconic Projectile Velocity Module", "6*de:awakened_draconium_nugget 2*@wyvern_proj_velocity 1*de:wyvern_core" },
+  { 3, "@draconic_proj_accuracy", "Draconic Projectile Accuracy Module", "6*de:awakened_draconium_nugget 2*@wyvern_proj_accuracy 1*de:wyvern_core" },
+  { 3, "@draconic_proj_penetration", "Draconic Projectile Penetration Module", "6*de:awakened_draconium_nugget 2*@wyvern_proj_penetration 1*de:wyvern_core" },
+  { 3, "@draconic_proj_grav_comp", "Draconic Projectile Gravity Compensation Module", "6*de:awakened_draconium_nugget 2*@wyvern_proj_grav_comp 1*de:wyvern_core" },
+  { 3, "@draconic_proj_anti_immune", "Projectile Immunity Cancellation Module", "4*de:awakened_draconium_nugget 1*wither_skeleton_skull 2*de:wyvern_core 1*de:module_core 1*ender_pearl" },
+  { 4, "@chaotic_damage", "Chaotic Damage Module", "6*de:medium_chaos_frag 2*@draconic_damage 1*de:awakened_core" },
+  { 4, "@chaotic_speed", "Chaotic Speed Module", "6*de:medium_chaos_frag 2*@draconic_speed 1*de:awakened_core" },
+  { 4, "@chaotic_aoe", "Chaotic AOE Module", "4*netherite_ingot 2*de:awakened_draconium_ingot 2*@draconic_aoe 1*de:chaotic_core" },
+  { 4, "@chaotic_energy", "Chaotic Energy Module", "6*de:medium_chaos_frag 2*@draconic_energy 1*de:awakened_core" },
+  { 4, "@chaotic_energy_link", "Chaos-Entangled Quantum Energy Tunnel", "4*netherite_ingot 1*end_crystal 2*de:draconic_wireless_crystal 1*@draconic_energy_link 1*de:chaotic_core" },
+  { 4, "@chaotic_shield_capacity", "Chaotic Shield Capacity Module", "4*de:awakened_draconium_ingot 1*de:wyvern_core 2*de:large_chaos_frag 1*@draconic_shield_capacity 1*de:awakened_core" },
+  { 4, "@chaotic_large_shield_capacity", "Chaotic Large Shield Capacity Module", "5*@chaotic_shield_capacity 4*de:draconium_core" },
+  { 4, "@chaotic_shield_recovery", "Chaotic Shield Recovery Module", "4*de:awakened_draconium_ingot 1*de:wyvern_core 2*de:large_chaos_frag 1*@draconic_shield_recovery 1*de:awakened_core" },
+  { 4, "@chaotic_shield_control", "Chaotic Shield Control Module", "4*nether_star 2*netherite_ingot 2*de:chaotic_core 1*@draconic_shield_control" },
+  { 4, "@chaotic_flight", "Chaotic Flight Module", "4*!strong_swiftness 2*de:large_chaos_frag 2*de:awakened_core 1*@draconic_flight" },
+  { 4, "@chaotic_jump", "Chaotic Jump Module", "6*de:medium_chaos_frag 2*@draconic_jump 1*de:awakened_core" },
+  { 4, "@chaotic_undying", "Chaotic Undying Module", "4*de:medium_chaos_frag 1*enchanted_golden_apple 2*de:awakened_core 1*@draconic_undying 1*@chaotic_shield_capacity" },
+  { 4, "@chaotic_tree_harvest", "Chaotic Deforestation Module", "4*netherite_ingot 1*de:draconium_core 2*de:large_chaos_frag 1*@draconic_tree_harvest 1*de:awakened_core" },
+  { 4, "@chaotic_proj_damage", "Chaotic Projectile Damage Module", "6*de:medium_chaos_frag 2*@draconic_proj_damage 1*de:awakened_core" },
+  { 4, "@chaotic_proj_velocity", "Chaotic Projectile Velocity Module", "6*de:medium_chaos_frag 2*@draconic_proj_velocity 1*de:awakened_core" },
+  { 4, "@chaotic_proj_accuracy", "Chaotic Projectile Accuracy Module", "6*de:medium_chaos_frag 2*@draconic_proj_accuracy 1*de:awakened_core" },
+  { 4, "@chaotic_proj_penetration", "Chaotic Projectile Penetration Module", "6*de:medium_chaos_frag 2*@draconic_proj_penetration 1*de:awakened_core" },
+  { 4, "@chaotic_proj_grav_comp", "Chaotic Projectile Gravity Compensation Module", "6*de:medium_chaos_frag 2*@draconic_proj_grav_comp 1*de:awakened_core" },
+  { 5, "!swiftness", "Swiftness", "3*glass_bottle 1*nether_wart 1*sugar" },
+  { 5, "!strong_swiftness", "Swiftness II", "3*glass_bottle 1*nether_wart 1*sugar 1*glowstone_dust" },
+  { 5, "!!strong_swiftness", "Splash Swiftness II", "3*glass_bottle 1*nether_wart 1*sugar 1*glowstone_dust 1*gunpowder" },
+  { 5, "!strength", "Strength", "3*glass_bottle 1*nether_wart 1*blaze_powder" },
+  { 5, "!strong_strength", "Strength II", "3*glass_bottle 1*nether_wart 1*blaze_powder 1*glowstone_dust" },
+  { 5, "!!strong_strength", "Splash Strength II", "3*glass_bottle 1*nether_wart 1*blaze_powder 1*glowstone_dust 1*gunpowder" },
+  { 5, "!leaping", "Leaping", "3*glass_bottle 1*nether_wart 1*rabbit_foot" },
+  { 5, "!strong_leaping", "Leaping II", "3*glass_bottle 1*nether_wart 1*rabbit_foot 1*glowstone_dust" },
+  { 5, "!slow_falling", "Slow Falling", "3*glass_bottle 1*nether_wart 1*phantom_membrane" },
+  { 5, "!!long_slow_falling", "Splash Slow Fall 4m", "3*glass_bottle 1*nether_wart 1*phantom_membrane 1*redstone 1*gunpowder" },
+  { 5, "!night_vision", "Night Vision", "3*glass_bottle 1*nether_wart 1*golden_carrot" },
+  { 5, "!strong_healing", "Healing II", "3*glass_bottle 1*nether_wart 1*glistering_melon_slice 1*glowstone_dust" },
+  -- not for a module: 4x XP for 2 minutes, and level IV: 16x for 1 minute
+  { 5, "!apothic_attributes:knowledge", "Ancient Knowledge", "3*glass_bottle 1*nether_wart 1*experience_bottle" },
+  { 5, "!apothic_attributes:strong_knowledge", "Ancient Knowledge IV", "3*glass_bottle 1*nether_wart 2*experience_bottle" },
+}
+mods.groups = { "Draconium", "Wyvern", "Draconic", "Chaotic", "Potions" }
+mods.nopat = 6                              -- the tab with everything that has no pattern in the ME yet
+mods.at, mods.group, mods.pick, mods.amount = {}, {}, {}, {}
+mods.orders = {}                            -- { key, name, nbt, label, n, going, touched }: made once, then gone from the list
+do
+  local SHORT = { energy_link = "Energy Link", tree_harvest = "Tree Harvest", proj_anti_immune = "Proj. Anti-Immune", ender_collection = "Ender Collection",
+    junk_filter = "Junk Filter", mining_stability = "Mining Stabilizer", large_shield_capacity = "Large Shield Cap.", shield_capacity = "Shield Capacity" }
+  for i, x in ipairs(mods.list) do
+    mods.at[x[2]] = i
+    local parts = {}
+    for n, id in x[4]:gmatch("(%d+)%*(%S+)") do parts[#parts + 1] = { id, tonumber(n) } end
+    x.parts, x.yield = parts, x[1] == 5 and 3 or 1
+    x.short = SHORT[x[2]:match("^@%a-_(.*)") or ""] or x[3]:gsub(" Module$", ""):gsub("^" .. mods.groups[x[1]] .. " ", ""):gsub("Projectile", "Proj."):gsub("Compensation", "Comp.")
+    if x[1] == 5 then x[3] = "Potion of " .. x[3]; if x[2]:sub(1, 2) == "!!" then x[3] = "Splash Potion of " .. x.short:gsub("^Splash ", ""):gsub("Slow Fall 4m", "Slow Falling (4 min)") end end
+  end
+end
+function mods.full(id)                      -- the short ids above, written out
+  if id:sub(1, 1) == "!" then return id end
+  return (id:gsub("^@", "draconicevolution:item_"):gsub("^de:", "draconicevolution:"):gsub("^([^:]+)$", "minecraft:%1"))
+end
+function mods.called(id)
+  local x = mods.list[mods.at[id]]
+  if x then return x[3] end
+  local it = mods.can[mods.full(id)] or mods.seen[mods.full(id)]
+  return it and it.label or (id:gsub("^.*:", ""):gsub("_", " "):gsub("(%a)(%a*)", function(a, b) return a:upper() .. b end))
+end
+-- what the ME holds and can craft, by the ids used here; made again after every look at the ME
+function mods.id(it) return it.pot or it.nbt and it.key or it.name end
+function mods.look()
+  if mods.from == can and mods.all == all then return end
+  local fresh, n = mods.all ~= all, 0        -- counted again once a minute, or when a pattern came or went: it is a lot of sums
+  mods.from, mods.all, mods.can, mods.have, mods.seen = can, all, {}, {}, {}
+  for _, l in ipairs({ all or {}, can }) do for _, it in pairs(l) do
+    local id = mods.id(it)
+    if l == can then mods.can[id], mods.have[id] = it, math.max(mods.have[id] or 0, it.count)
+    else mods.have[id], mods.seen[id] = (mods.have[id] or 0) + it.count, it end
+  end end
+  for _ in pairs(can) do n = n + 1 end
+  if fresh or n ~= mods.kinds then mods.n, mods.kinds = {}, n end
+end
+-- What a part is made of, read from its pattern in the ME: { y = how many one craft gives, p = { { id, n }, ... } }.
+-- One pattern is asked for at a time, only for parts that ran short, and kept on disk for a day: the bridge writes a
+-- warning in the server's log for every ingredient it reads.
+mods.recipes, mods.want = load("stockkeep.recipes"), {}
+function mods.recipe(full)
+  local x = mods.recipes[full]
+  local age = x and os.epoch("utc") - (x.at or 0)
+  if (not x or age < 0 or age > (x.p and 86400000 or 600000)) and not mods.want[full] then mods.want[full] = true; mods.want[#mods.want + 1] = full end
+  return x and x.p and x
+end
+function mods.read(full)
+  local it = mods.can[full]
+  local t = it and ask("getPatterns", { output = { name = it.name, nbtHash = it.nbt or "" } })
+  local x = { at = os.epoch("utc") }
+  if type(t) == "table" and type(t.inputs) == "table" then
+    local p, n, y = {}, {}, 0
+    for _, i in pairs(t.inputs) do
+      local a, back = type(i) == "table" and i.primaryInput, type(i) == "table" and i.remaining
+      if type(a) == "table" and a.name and a.maxStackSize then          -- fluids are not counted: they are taken as there
+        a = clean(a)
+        if not (type(back) == "table" and back.name == a.name) then      -- a tool that comes back is not used up
+          local id = mods.id(a)
+          n[id] = (n[id] or 0) + math.max(1, a.count) * (tonumber(i.multiplier) or 1)
+        end
+      end
+    end
+    for id, c in pairs(n) do p[#p + 1] = { id, c } end
+    table.sort(p, function(a, b) return a[1] < b[1] end)
+    for _, o in pairs(type(t.outputs) == "table" and t.outputs or { t.primaryOutput }) do
+      if type(o) == "table" and o.name then o = clean(o); if mods.id(o) == full then y = y + o.count end end
+    end
+    if y > 0 then x.y, x.p = y, p end
+  end
+  mods.recipes[full] = x
+  for _, q in ipairs(x.p or {}) do if mods.can[q[1]] and not mods.at[q[1]] and not mods.recipes[q[1]] then mods.recipe(q[1]) end end
+end
+function mods.learn()                        -- a few at a time, so the rest of the work goes on
+  if not mods.want[1] then return end
+  for _ = 1, 20 do
+    local full = table.remove(mods.want, 1)
+    if not full then break end
+    mods.want[full] = nil; mods.read(full)
+  end
+  mods.n = {}; save("stockkeep.recipes", mods.recipes)
+end
+-- take n of something: from the stock, else crafted, else what that is made of is crafted too, and so on.
+-- bad = what is short, maybe = the ME can craft it but its pattern has not been read
+function mods.take(id, n, r, deep)
+  if r.quick and r.bad[1] then return end    -- one thing short is all the count wants to know
+  local full = mods.full(id)
+  local have = r.stock[full] or mods.have[full] or 0
+  local got = math.min(n, have)
+  r.stock[full] = have - got
+  n = n - got
+  if n <= 0 then return end
+  local x = mods.list[mods.at[id]]
+  if mods.can[full] and not x then x = mods.recipe(full); if not x then r.maybe[id] = (r.maybe[id] or 0) + n; r.unsure = true; return end end
+  r.steps = (r.steps or 0) + 1
+  if not mods.can[full] or r.path[full] or deep > 20 or r.steps > 2000 then      -- path: ingots out of blocks out of ingots
+    if not r.bad[id] then r.bad[#r.bad + 1] = id end
+    r.bad[id] = (r.bad[id] or 0) + n
+    return
+  end
+  local y = x.yield or x.y
+  local times = math.ceil(n / y)
+  r.path[full] = true
+  for _, p in ipairs(x.parts or x.p) do mods.take(p[1], p[2] * times, r, deep + 1) end
+  r.path[full] = nil
+  r.stock[full] = r.stock[full] + times * y - n
+end
+function mods.try(parts, times, quick)
+  local r = { stock = {}, bad = {}, maybe = {}, path = {}, quick = quick }
+  for _, p in ipairs(parts) do mods.take(p[1], p[2] * times, r, 1) end
+  return r
+end
+function mods.plan(i, n) local x = mods.list[i]; return mods.try(x.parts, math.ceil(n / x.yield)) end   -- what n more would take (the ones already there are not counted)
+function mods.makes(i)                      -- how many, and whether a pattern still to be read may make it more
+  local v = mods.n[i]
+  if v then return v[1], v[2] end
+  local x, unsure = mods.list[i], false
+  local function ok(times) local r = mods.try(x.parts, times, true); if r.unsure and not r.bad[1] then unsure = true end; return not r.bad[1] and not r.unsure end
+  local lo, hi = 0, 1
+  while hi <= 1024 and ok(hi) do lo, hi = hi, hi * 2 end
+  while hi - lo > 1 do local mid = math.floor((lo + hi) / 2); if ok(mid) then lo = mid else hi = mid end end
+  mods.n[i] = { lo * x.yield, unsure }
+  return lo * x.yield, unsure
+end
+function mods.pattern(i) return mods.can[mods.full(mods.list[i][2])] end
+function mods.save() save("stockkeep.orders", mods.orders) end
+function mods.order(i, n)
+  local it = mods.pattern(i)
+  if not it then return end
+  mods.uid = (mods.uid or 0) + 1
+  mods.orders[#mods.orders + 1] = { key = "order " .. mods.uid .. " " .. it.key, craft = it.key, name = it.name, nbt = it.nbt, label = mods.list[i][3], n = n, tier = mods.list[i][1] }
+  mods.save(); log("ordered " .. n .. " " .. mods.list[i][3])
+end
+function mods.drop(e)
+  for j, o in ipairs(mods.orders) do if o == e then table.remove(mods.orders, j); break end end
+  state[e.key] = nil; mods.save()
+end
+-- hand the orders to the ME, one craft each; the ME makes the lower modules and potions itself
+function mods.work(now, crafting, room)
+  for j = #mods.orders, 1, -1 do
+    local e = mods.orders[j]; local s = st(e)
+    if e.going then
+      if crafting[e.craft] then s.seen, s.gone = true, nil; set(e, "crafting", C.yellow)
+      else s.gone = (s.gone or 0) + 1; if s.gone >= 2 then log("done: " .. e.n .. " " .. e.label); mods.drop(e) end end
+    end
+  end
+  for _, e in ipairs(mods.orders) do
+    local s = st(e)
+    if e.going then
+    elseif s.jobId then
+      if now - s.asked0 > CFG.calcWait then setback(e, "the ME didn't answer", false) end
+    elseif now - started < CFG.startWait then set(e, "starting up", C.lightGray)
+    elseif not can[e.craft] then set(e, "no pattern in the ME", C.red)
+    elseif now < (s.tryAfter or 0) then
+    elseif room <= 0 then set(e, "waiting for a CPU", C.lightGray)
+    else
+      s.asked = e.n
+      local job, why = ask("craftItem", { name = e.name, nbtHash = e.nbt or "", count = e.n })
+      if type(job) == "table" and job.getId then
+        s.job, s.jobId, s.asked0 = job, job.getId(), now; room = room - 1; set(e, "planning...", C.lightGray)
+      else setback(e, tostring(why or "refused"):lower():gsub("_", " "), false) end
+    end
+  end
+  return room
+end
+function mods.draw(m, name, w, h, hits, mode)
+  if not all then put(m, 2, 4, fit("Counting the ME, this takes a moment.", w - 2), C.yellow); return end
+  mods.look()
+  local pick = mode == "modules" and mods.pick[name]
+  if pick then
+    local x, n, it = mods.list[pick], mods.amount[name], mods.pattern(pick)
+    button(m, hits, 2, 3, " < Back ", C.gray, "modback"); put(m, 12, 3, fit(x[3], w - 13), C.yellow)
+    local many, more = mods.makes(pick)
+    local t = "In the ME: " .. commas(mods.have[mods.full(x[2])] or 0)
+    put(m, 2, 4, t, C.lightBlue); put(m, #t + 5, 4, "Can make: " .. commas(many) .. (more and "+" or ""), many > 0 and C.lime or C.lightGray)
+    local r, y = mods.plan(pick, n), 6
+    for i, p in ipairs(x.parts) do
+      local need, have = p[2] * math.ceil(n / x.yield), mods.have[mods.full(p[1])] or 0
+      local t, col = "have " .. compact(have), C.lime
+      if have < need then
+        local one = mods.try({ { p[1], need } }, 1)
+        if not mods.can[mods.full(p[1])] then t, col = "short " .. commas(need - have) .. ", no pattern", C.red
+        elseif one.bad[1] then t, col = "short " .. commas(need - have), C.red
+        else t, col = "ME crafts " .. commas(need - have), one.unsure and C.yellow or C.lime end
+      end
+      rowBg = i % 2 == 0 and C.brown or nil; band(m, y, w)
+      put(m, 2, y, fit(commas(need) .. " x " .. mods.called(p[1]), w - #t - 4)); put(m, w - #t, y, t, col); y = y + 1
+    end
+    rowBg = nil; y = y + 1
+    if not it then put(m, 2, y, fit("No pattern for this one in the ME yet.", w - 2), C.red); y = y + 1 end
+    if not r.bad[1] then
+      if it then put(m, 2, y, fit(r.unsure and "Still reading the patterns of the yellow ones." or r.steps and "Ready: the ME crafts what is missing." or "Ready: the ME has all it takes.", w - 2), r.unsure and C.yellow or C.lime) end; y = y + 1
+    else
+      local room = math.max(1, h - 6 - y)
+      for i = 1, math.min(#r.bad, room) do
+        local id = r.bad[i]
+        put(m, 2, y, fit("Short " .. commas(r.bad[id]) .. " " .. mods.called(id) .. (i == room and #r.bad > room and ", and " .. #r.bad - room .. " more" or ""), w - 2), C.orange); y = y + 1
+      end
+    end
+    y = math.max(y + 1, math.min(h - 5, 16))
+    if y > h - 3 then y = h - 3 end
+    put(m, 2, y, "How many?", C.lightGray); put(m, 13, y, commas(n), C.yellow)
+    local bx = 2
+    for _, d in ipairs({ -1, 1, 5, 10 }) do local t = " " .. (d > 0 and "+" or "") .. d * x.yield .. " "; button(m, hits, bx, y + 1, t, C.gray, "modamount", n + d * x.yield); bx = bx + #t + 1 end
+    bx = bx + 1
+    for _, k in ipairs({ 1, 2, 4, 8, 16 }) do local t = " " .. k * x.yield .. " "
+      if bx + #t <= w then button(m, hits, bx, y + 1, t, k * x.yield == n and C.green or C.blue, "modamount", k * x.yield) end; bx = bx + #t + 1 end
+    if it then
+      button(m, hits, 2, y + 3, "   Make " .. commas(n) .. "   ", C.lime, "modmake", pick, C.black)
+      if w >= 34 then button(m, hits, 18, y + 3, byKey[it.key] and " On the Stock list " or " Keep stocked ", C.gray, "name", it) end
+    end
+    return
+  end
+  band(m, 3, w, C.gray)
+  if mode == "modulequeue" then
+    local list, rows = mods.orders, math.floor((h - 4) / 2)
+    local pages = math.max(1, math.ceil(#list / rows))
+    local page = math.max(1, math.min(ui.page[name] or 1, pages))
+    ui.page[name], ui.rows[name] = page, rows
+    put(m, 2, 3, "MODULE ORDERS", C.white, C.gray)
+    if #list == 0 then put(m, 2, 5, "Nothing ordered.", C.lightGray) end
+    for i = 1, math.min(rows, #list - (page - 1) * rows) do
+      local o, y = list[(page - 1) * rows + i], 2 + i * 2
+      local s = st(o)
+      stripe(m, i, y, w, 2)
+      put(m, 2, y, fit(commas(o.n) .. " x " .. o.label, w - 7), C.white); button(m, hits, w - 3, y, " x ", C.red, "modcancel", o)
+      put(m, 3, y + 1, fit(s.text or "in a moment", w - 4), s.col or C.lightGray)
+    end
+    rowBg = nil
+    button(m, hits, 2, h, " < ", C.gray, "prev"); put(m, 6, h, page .. "/" .. pages); button(m, hits, 12, h, " > ", C.gray, "next")
+    button(m, hits, 16, h, " All modules ", C.green, "modules")
+    return
+  end
+  local group, bx, without = mods.group[name] or 0, 1, 0
+  for i in ipairs(mods.list) do if not mods.pattern(i) then without = without + 1 end end
+  local top = 3                              -- the line the tabs end on: a narrow monitor takes two or three
+  for g = 0, mods.nopat do
+    local t = " " .. (g == 0 and "All" or g == mods.nopat and "No pattern " .. without or mods.groups[g]) .. " "
+    if bx + #t - 1 > w and h > 20 then top, bx = top + 1, 1; band(m, top, w, C.gray) end
+    if bx + #t - 1 <= w then button(m, hits, bx, top, t, g == group and C.green or C.gray, "modgroup", g); bx = bx + #t end
+  end
+  local across = math.max(1, math.min(4, math.floor(w / 40)))
+  local wide, rows, find = math.floor(w / across), h - 1 - top, ui.search:lower()
+  local cols, col, last = { {} }, nil, nil
+  col = cols[1]
+  for i, x in ipairs(mods.list) do
+    if (find == "" or x[3]:lower():find(find, 1, true) or x.short:lower():find(find, 1, true))
+      and (group == 0 or group == x[1] or group == mods.nopat and not mods.pattern(i)) then
+      if #col >= rows or #col > 0 and x[1] ~= last and #col + 2 > rows then col, last = {}, nil; cols[#cols + 1] = col end
+      if x[1] ~= last then col[#col + 1] = mods.groups[x[1]]; last = x[1] end
+      col[#col + 1] = i
+    end
+  end
+  local pages = math.ceil(#cols / across)
+  local page = math.max(1, math.min(ui.page[name] or 1, pages))
+  ui.page[name], ui.rows[name] = page, rows
+  if #cols[1] == 0 then put(m, 2, top + 2, fit(find ~= "" and "Nothing matches the search." or "Every one has a pattern.", w - 2), C.yellow) end
+  for c = 1, across do
+    local x0, cw = (c - 1) * wide + 1, c < across and wide - 1 or w - (across - 1) * wide
+    local c2 = math.min(cw - 5, 40); local c1 = c2 - 11
+    for i, at in ipairs(cols[(page - 1) * across + c] or {}) do
+      local y = top + i
+      if type(at) == "string" then
+        rowBg = C.blue; put(m, x0, y, (" "):rep(cw))
+        put(m, x0 + 1, y, fit(at:upper(), c1 - 2), C.yellow); put(m, x0 + c1, y, "CAN MAKE"); put(m, x0 + c2, y, "HAVE")
+      else
+        local x, have = mods.list[at], mods.have[mods.full(mods.list[at][2])] or 0
+        local t, tc, n, more = "no pattern", C.orange, 0, nil
+        if mods.pattern(at) then
+          n, more = mods.makes(at)
+          t, tc = compact(n) .. (more and "+" or ""), more and C.yellow or n > 0 and C.lime or C.lightGray
+        end
+        rowBg = i % 2 == 0 and C.brown or nil; put(m, x0, y, (" "):rep(cw))
+        put(m, x0 + 1, y, fit(x.short, c1 - 2), (n > 0 or have > 0) and C.white or C.lightGray)
+        put(m, x0 + c1, y, t, tc); put(m, x0 + c2, y, have > 0 and compact(have) or "-", have > 0 and C.lightBlue or C.lightGray)
+        hits[#hits + 1] = { x1 = x0, x2 = x0 + cw - 1, y = y, action = "modpick", e = at }
+      end
+    end
+  end
+  rowBg = nil
+  button(m, hits, 2, h, " < ", C.gray, "prev"); put(m, 6, h, page .. "/" .. pages); button(m, hits, 12, h, " > ", C.gray, "next")
+  button(m, hits, 16, h, " Orders " .. #mods.orders .. " ", C.green, "modulequeue")
+  if w > 48 then searchBox(m, hits, 32, h, w) end
+end
+
 -- The castle: every block it takes, the bigger rooms below included, the reactor not (that is built by hand).
 -- Counted by "Baco base/castle/model.js" (bill); change it there first.
 local CASTLE = {
@@ -1301,11 +1699,12 @@ local function draw(name, m)
   m.setBackgroundColor(C.black); m.clear()
   band(m, 1, w, C.blue)
   local x = 1
-  if w >= 66 then put(m, 2, 1, "STOCKKEEP", C.yellow, C.blue); x = 13 end
-  for _, t in ipairs(MODES) do if x + #t[2] - 1 <= w then
-    local on = t[1] == mode or (t[1] == "add" and mode == "addall") or (t[1] == "seeds" and mode == "seedqueue") or (t[1] == "fusion" and mode == "fusionqueue")
+  if w >= 68 then put(m, 2, 1, "STOCKKEEP", C.yellow, C.blue); x = 13 end
+  local gap = w >= 78 and 1 or 0
+  for _, t in ipairs(MODES) do if gap == 0 and t[1] == "modules" then t = { t[1], " Mods " } end if x + #t[2] - 1 <= w then
+    local on = t[1] == mode or (t[1] == "add" and mode == "addall") or (t[1] == "seeds" and mode == "seedqueue") or (t[1] == "fusion" and mode == "fusionqueue") or (t[1] == "modules" and mode == "modulequeue")
     button(m, hits, x, 1, t[2], on and C.white or C.gray, t[1], nil, on and C.black or C.white)
-    x = x + #t[2] + (w >= 48 and 1 or 0)
+    x = x + #t[2] + gap
   end end
   local fresh = update.stockkeep or update.seedmaker or update.fusion
   if w - 8 > x then
@@ -1323,6 +1722,7 @@ local function draw(name, m)
   end
   if mode == "item" then return drawItem(m, name, hits, w, h) end
   if mode == "home" then return drawHome(m, w, h, hits) end
+  if mode == "modules" or mode == "modulequeue" then return mods.draw(m, name, w, h, hits, mode) end
   if mode == "castle" then return drawCastle(m, name, w, h, hits) end
   if mode == "seeds" or mode == "seedqueue" then return drawSeeds(m, name, w, h, hits, mode) end
   if mode == "fusion" or mode == "fusionqueue" then return drawFusion(m, name, w, h, hits, mode) end
@@ -1441,9 +1841,9 @@ local function touch(name, x, y)
       local a, e = hit.action, hit.e
       local sure = ui.confirm == e and os.clock() - ui.confirmAt < 5
       ui.confirm = nil
-      if a == "home" or a == "stock" or a == "add" or a == "trends" or a == "seeds" or a == "seedqueue" or a == "castle" or a == "fusion" or a == "fusionqueue" then
-        ui.mode[name], ui.page[name], seeds.pick[name], fusion.pick[name] = a, 1, nil, nil; save(UI_FILE, ui.mode)
-        if (a == "trends" or a == "castle") and needAll() and not all then say("Counting the ME, this takes a moment.") end
+      if a == "home" or a == "stock" or a == "add" or a == "trends" or a == "seeds" or a == "seedqueue" or a == "castle" or a == "fusion" or a == "fusionqueue" or a == "modules" or a == "modulequeue" then
+        ui.mode[name], ui.page[name], seeds.pick[name], fusion.pick[name], mods.pick[name] = a, 1, nil, nil, nil; save(UI_FILE, ui.mode)
+        if (a == "trends" or a == "castle" or a == "modules") and needAll() and not all then say("Counting the ME, this takes a moment.") end
       elseif a == "which" then
         ui.mode[name], ui.page[name] = ui.mode[name] == "add" and "addall" or "add", 1; save(UI_FILE, ui.mode)
       elseif a == "searchclear" then ui.search = ""; for n in pairs(ui.page) do ui.page[n] = 1 end
@@ -1499,6 +1899,16 @@ local function touch(name, x, y)
       elseif a == "fusionforget" then
         fusion.id, fusion.list, fusion.n, fusion.state, fusion.send = nil, nil, nil, nil, {}
         if fs.exists(FUSE_FILE) then fs.delete(FUSE_FILE) end
+      elseif a == "modgroup" then mods.group[name], ui.page[name] = e, 1
+      elseif a == "modpick" then mods.pick[name], mods.amount[name] = e, mods.list[e].yield
+      elseif a == "modback" then mods.pick[name] = nil
+      elseif a == "modamount" then mods.amount[name] = math.max(mods.list[mods.pick[name]].yield, math.min(999, e))
+      elseif a == "modmake" then
+        mods.order(e, mods.amount[name]); say(mods.amount[name] .. " x " .. mods.list[e][3] .. " ordered."); mods.pick[name] = nil
+        ui.mode[name], ui.page[name] = "modulequeue", 1
+      elseif a == "modcancel" then
+        if e.going and not sure then ui.confirm, ui.confirmAt = e, os.clock(); say("Being crafted now. Tap again to take it off this list; stop the craft itself in the ME.")
+        else mods.drop(e); say(e.label .. " taken off the list.") end
       elseif a == "back" then ui.mode[name] = ui.back[name] or "home"
       elseif a == "keep" then
         e.row.castle, e.row.was = false, nil; e.row.keep, e.row.touched = e.n, os.clock(); st(e.row).tryAfter, st(e.row).wait = nil, nil; saveList()
@@ -1534,6 +1944,9 @@ ui.mode["#fields"] = nil
 seeds.id = tonumber(load(SEED_FILE).id)
 fusion.id = tonumber(load(FUSE_FILE).id)
 planted = load(PLANT_FILE)
+for _, e in ipairs(load("stockkeep.orders")) do
+  if type(e) == "table" and e.name and e.craft and tonumber(e.n) then mods.uid = (mods.uid or 0) + 1; e.key = "order " .. mods.uid .. " " .. e.craft; mods.orders[#mods.orders + 1] = e end
+end
 do local l = load(LIVE_FILE); live.castle, live.deep, live.over = type(l.castle) == "table" and l.castle or {}, type(l.deep) == "table" and l.deep or {}, l.over end
 findBridge()
 -- start by itself after a restart (never replaces another program's startup)
@@ -1549,7 +1962,7 @@ local wake = false
 local function worker()
   while true do
     if not bridge then findBridge() end
-    local ok, err = pcall(function() followRows(); if liveDirty and os.clock() - liveSaved > 60 then liveDirty, liveSaved = false, os.clock(); save(LIVE_FILE, live) end work() end)
+    local ok, err = pcall(function() followRows(); if liveDirty and os.clock() - liveSaved > 60 then liveDirty, liveSaved = false, os.clock(); save(LIVE_FILE, live) end work(); if all then mods.learn() end end)
     if not ok then log("error: " .. tostring(err)); say("Error: " .. tostring(err)) end
     drawAll()
     local till = os.clock() + CFG.check
@@ -1562,7 +1975,7 @@ local function screens()
     local ev, a, b, c, eventData = os.pullEvent()
     local redraw = true
     if ev == "monitor_touch" then redraw = touch(a, b, c)
-      if redraw and (ui.mode[a] == "addall" or ui.mode[a] == "trends") and not all then wake = true end
+      if redraw and (ui.mode[a] == "addall" or ui.mode[a] == "trends" or ui.mode[a] == "modules") and not all then wake = true end
     elseif ev == "monitor_resize" then
       -- (setting the text size sends this event too: only a real change counts)
       local m = peripheral.wrap(a)
