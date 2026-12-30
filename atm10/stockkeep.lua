@@ -27,7 +27,7 @@
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.29"
+local VERSION = "v1.30"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -1262,15 +1262,19 @@ function mods.called(id)
   return it and it.label or (id:gsub("^.*:", ""):gsub("_", " "):gsub("(%a)(%a*)", function(a, b) return a:upper() .. b end))
 end
 -- what the ME holds and can craft, by the ids used here; made again after every look at the ME
-function mods.id(it) return it.pot or it.nbt and it.key or it.name end
+-- a module that was in armor or a tool keeps data (an energy module its charge): recipes take it all the same, so it counts
+function mods.id(it) return it.pot or it.nbt and not it.name:find("^draconicevolution:item_") and it.key or it.name end
 function mods.look()
   if mods.from == can and mods.all == all then return end
   local fresh, n = mods.all ~= all, 0        -- counted again once a minute, or when a pattern came or went: it is a lot of sums
-  mods.from, mods.all, mods.can, mods.have, mods.seen = can, all, {}, {}, {}
+  mods.from, mods.all, mods.can, mods.have, mods.seen, mods.used = can, all, {}, {}, {}, {}
   for _, l in ipairs({ all or {}, can }) do for _, it in pairs(l) do
     local id = mods.id(it)
     if l == can then mods.can[id], mods.have[id] = it, math.max(mods.have[id] or 0, it.count)
-    else mods.have[id], mods.seen[id] = (mods.have[id] or 0) + it.count, it end
+    else
+      mods.have[id], mods.seen[id] = (mods.have[id] or 0) + it.count, it
+      if it.nbt and it.nbt ~= "" and id == it.name then mods.used[id] = (mods.used[id] or 0) + it.count end
+    end
   end end
   for _ in pairs(can) do n = n + 1 end
   if fresh or n ~= mods.kinds then mods.n, mods.kinds = {}, n end
@@ -1443,7 +1447,7 @@ function mods.draw(m, name, w, h, hits, mode)
     local many, more = mods.makes(pick)
     local t = "In the ME: " .. commas(mods.have[mods.full(x[2])] or 0)
     put(m, 2, 4, t, C.lightBlue); put(m, #t + 5, 4, "Can make: " .. commas(many) .. (more and "+" or ""), many > 0 and C.lime or C.lightGray)
-    local r, y = mods.plan(pick, n), 6
+    local r, y, worn = mods.plan(pick, n), 6, nil
     for i, p in ipairs(x.parts) do
       local need, have = p[2] * math.ceil(n / x.yield), mods.have[mods.full(p[1])] or 0
       local t, col = "have " .. compact(have), C.lime
@@ -1455,8 +1459,11 @@ function mods.draw(m, name, w, h, hits, mode)
       end
       rowBg = i % 2 == 0 and C.brown or nil; band(m, y, w)
       put(m, 2, y, fit(commas(need) .. " x " .. mods.called(p[1]), w - #t - 4)); put(m, w - #t, y, t, col); y = y + 1
+      local used = mods.used[mods.full(p[1])] or 0
+      if used > 0 and need > have - used then worn = used end
     end
     rowBg = nil; y = y + 1
+    if worn then put(m, 2, y, fit(commas(worn) .. " charged/used: pattern needs Substitutions ON", w - 2), C.yellow); y = y + 1 end
     if pot then
       put(m, 2, y, fit("Brewer: keeps " .. commas(pot[2]) .. (pot[3] ~= "" and ", " .. pot[3] or "") .. (pot[5] > 0 and ", " .. commas(pot[5]) .. " ordered" or ""), w - 2), pot[4] and C.orange or C.lightBlue); y = y + 1
     elseif not it then put(m, 2, y, fit(x[1] == 5 and "No brewer heard and no pattern in the ME." or "No pattern for this one in the ME yet.", w - 2), C.red); y = y + 1 end
