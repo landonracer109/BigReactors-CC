@@ -3,7 +3,7 @@
 -- everywhere; without one only when they're home. STOP: every turtle freezes where it is. HOME: they fly home and rest. GO: on with the work.
 -- - and +: how many of them work at the same time, the others rest at home. With the file claude.key on it, the computer sends a report every five minutes.
 -- The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
-local V, CH, ORDERS = "2.0.1", 4471, 4473
+local V, CH, ORDERS = "2.0.2", 4471, 4473
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -68,7 +68,7 @@ do
     load = function(t) if type(t) == "table" and t.claims and t.started then B = t end end,
     heard = function(m)                                     -- every message of a turtle; true when something has to be saved
       if not m.deep or type(m.stage) ~= "number" then return end
-      P[m.n] = { stage = m.stage, idle = m.idle, strip = m.strip, room = tonumber(m.room) or 0, board = m.board }
+      P[m.n] = { stage = m.stage, idle = m.idle, strip = m.strip, room = tonumber(m.room) or 0, board = m.board, v = tonumber(tostring(m.castle):match("^%d+%.%d+")) or 0 }
       if m.stage >= 300 and m.stage < 400 and next(B.claims) then B = { claims = {}, started = {} }; return true end
       if m.strip then local c = B.claims[m.strip .. ":" .. tostring(m.room)]; if c and c.done and c.by == m.n then c.done = nil; return true end end      -- put back in time
     end,
@@ -80,6 +80,7 @@ do
         local c = B.claims[m.strip .. ":" .. m.room]; if c then c.done = true end return { answer = "thanks" }, true
       elseif m.ask == "want" then
         for k, c in pairs(B.claims) do if c.by == m.n and not c.done then local a, r = k:match("(%d+):(%d+)"); return { answer = "help", strip = tonumber(a), room = tonumber(r) }, false end end
+        if not P[m.n] or P[m.n].v < 1.7 then return { answer = "none" }, false end      -- 1.5 and 1.6 get stuck on Create's stone and hold up everybody behind them
         local best, much, room = nil, 0, nil
         for n = 1, crew do local p = P[n]
           if n ~= m.n and p and p.stage == 200 and p.board and not p.idle and not p.strip and B.started[n] then
