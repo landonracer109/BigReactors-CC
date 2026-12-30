@@ -12,7 +12,8 @@
 --   Fusion  orders Draconic Evolution fusion crafts from the computer at the Fusion Crafting Core
 --           (its own program, fusion.lua). It shows what a craft takes and what is short first
 --   Modules every Draconic Evolution module and the potions they need: what each takes, how many you can make (counting every
---           step the ME would craft on the way), and which still have no pattern in the ME. Make orders them once; Keep stocked puts one on the Stock list
+--           step the ME would craft on the way), and which still have no pattern in the ME. With the brewer (its own computer,
+--           brewer.lua) the potions need no patterns: it brews what a module you order is short of. Make orders them once; Keep stocked puts one on the Stock list
 --   Castle  every block the castle and the 5x5 under it still take: need / have / short, and what the missing ones are
 --           made of. The turtles report what they have placed (ender modem, channel 4471), so NEED goes down as they build.
 --           Tap a row to craft what is missing (it goes on your Stock list)
@@ -21,12 +22,12 @@
 -- turning every essence into its item) or "reserve" (never crafted; a craft that would
 -- take it below its amount is cancelled). Typing on the computer searches the Stock, Add and
 -- Seeds pages; the red x beside the search clears it.
--- UPDATE at the top right appears when GitHub has a newer version; it updates the seed maker and fusion too.
+-- UPDATE at the top right appears when GitHub has a newer version; it updates the seed maker, fusion and the brewer too.
 -- "Report" on the Home page saves what the ME holds, its patterns, CPUs, your list and the seed
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.28"
+local VERSION = "v1.29"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -159,7 +160,7 @@ local function haveOf(e)
 end
 local function hasReserve() for _, e in ipairs(LIST) do if e.how == "reserve" then return true end end end
 local function needAll()
-  if hasReserve() then return true end
+  if ui.orders or hasReserve() then return true end
   for _, e in ipairs(LIST) do if e.how == "all" then return true end end
   for _, e in ipairs(LIST) do if online and not can[e.key] then return true end end
   for _, m in pairs(ui.mode) do if m == "trends" or m == "addall" or m == "castle" or m == "seeds" or m == "modules" then return true end end
@@ -679,6 +680,35 @@ local function fusionMail(from, m)        -- true when the screens should be dra
   for _, mode in pairs(ui.mode) do if mode == "fusion" or mode == "fusionqueue" then return true end end
   return false
 end
+-- the brewing computer: it keeps the potions stocked by itself, and brews what a module order is short of
+mods.brew = { proto = "brewer", heardAt = -1e9, send = {} }
+function mods.brew.up() return mods.brew.state and os.clock() - mods.brew.heardAt < 30 end
+function mods.brew.cmd(t)
+  local b = mods.brew
+  lastSeq = math.max(lastSeq + 1, os.epoch("utc")); t.type, t.seq, t.till = "cmd", lastSeq, os.clock() + 20
+  b.send[#b.send + 1] = t
+  if b.id and #b.send == 1 then rednet.send(b.id, t, b.proto) end
+end
+function mods.brew.mail(from, m)
+  local b = mods.brew
+  if type(m) ~= "table" or b.id and from ~= b.id or m.type ~= "state" or type(m.pots) ~= "table" then return false end
+  if not b.id then b.id = from; save("stockkeep.brewer", { id = from }); log("linked to the brewer, computer " .. from) end
+  if not mods.brew.up() then mods.n = {} end
+  b.state, b.heardAt = m, os.clock()
+  while b.send[1] and b.send[1].seq <= (tonumber(m.ack) or 0) do table.remove(b.send, 1) end
+  if b.send[1] then rednet.send(b.id, b.send[1], b.proto) end
+  for _, mode in pairs(ui.mode) do if mode == "modules" or mode == "modulequeue" then return true end end
+  return false
+end
+function mods.brew.tick()
+  local b = mods.brew
+  if not b.id then rednet.broadcast({ type = "hello" }, b.proto)
+  elseif not b.up() then rednet.send(b.id, { type = "hello" }, b.proto) end
+  local c = b.send[1]
+  if c and os.clock() > c.till then b.send = {}; say("The brewer didn't answer. Is it on and in range?")
+  elseif c and b.id then rednet.send(b.id, c, b.proto) end
+end
+function mods.brews(id) return id:sub(1, 1) == "!" and mods.brew.up() and mods.brew.state.pots[id] ~= nil end
 -- looks for new versions, and installs them when UPDATE is tapped: the other computers first, then this one
 local function lookForUpdates(tell)
   local t, why = download("versions")
@@ -689,11 +719,13 @@ local function lookForUpdates(tell)
   update.seedmaker = its and theirs and newer(its, theirs) and its or nil
   its, theirs = t:match("fusion (%S+)"), fusionUp() and fusion.state and fusion.state.version
   update.fusion = its and theirs and newer(its, theirs) and its or nil
-  if tell then say((update.stockkeep or update.seedmaker or update.fusion) and "New version found: tap UPDATE." or "This is the newest version.") end
+  its, theirs = t:match("brewer (%S+)"), mods.brew.up() and mods.brew.state.version
+  update.brewer = its and theirs and newer(its, theirs) and its or nil
+  if tell then say((update.stockkeep or update.seedmaker or update.fusion or update.brewer) and "New version found: tap UPDATE." or "This is the newest version.") end
 end
 local function runUpdate()
   lookForUpdates(true)
-  for _, u in ipairs({ { "seedmaker", "seed maker", seeds, seedCmd }, { "fusion", "fusion computer", fusion, fusionCmd } }) do if update[u[1]] then
+  for _, u in ipairs({ { "seedmaker", "seed maker", seeds, seedCmd }, { "fusion", "fusion computer", fusion, fusionCmd }, { "brewer", "brewer", mods.brew, mods.brew.cmd } }) do if update[u[1]] then
     say("Updating the " .. u[2] .. "..."); drawAll()
     u[4]({ what = "update" })
     local t = os.clock()
@@ -710,7 +742,7 @@ local function runUpdate()
     local ok, why = install("stockkeep", shell and shell.getRunningProgram() or "stockkeep.lua")
     if ok then log("updated from " .. VERSION); os.reboot() end
     say("Not updated: " .. tostring(why)); log("not updated: " .. tostring(why))
-  elseif not update.seedmaker and not update.fusion then say("Everything is up to date.") end
+  elseif not update.seedmaker and not update.fusion and not update.brewer then say("Everything is up to date.") end
 end
 -- everything there is to know about this setup, as plain text
 local function describe()
@@ -772,6 +804,8 @@ local function describe()
     add("## fusion (id, can make, have)")
     for i, x in ipairs(fusion.list) do local v = fusion.n[i]; if v then add(x[1], v[1], v[2]) end end
   end
+  add("## brewer: " .. (mods.brew.up() and "on" or "not heard")); dump("brewer state", mods.brew.state)
+  dump("module orders", mods.orders); dump("patterns read", mods.recipes)
   local h = fs.open(LOG_FILE, "r")
   if h then local t = h.readAll() or ""; h.close(); add("## log"); add(t:sub(-8000)) end
   return table.concat(out, "\n"), n
@@ -820,8 +854,8 @@ local function updater()
       drawAll()
     elseif update.ask then update.ask = nil; lookForUpdates(true); drawAll()
     elseif os.clock() >= at then at = os.clock() + 300
-      local had = update.stockkeep or update.seedmaker or update.fusion
-      lookForUpdates(); if had ~= (update.stockkeep or update.seedmaker or update.fusion) then drawAll() end end
+      local had = update.stockkeep or update.seedmaker or update.fusion or update.brewer
+      lookForUpdates(); if had ~= (update.stockkeep or update.seedmaker or update.fusion or update.brewer) then drawAll() end end
     sleep(0.5)
   end
 end
@@ -841,6 +875,7 @@ local function seedRadio()
     c = fusion.send[1]
     if c and os.clock() > c.till then fusion.send = {}; say("The fusion computer didn't answer. Is it on and in range?")
     elseif c and fusion.id then rednet.send(fusion.id, c, fusion.proto) end
+    mods.brew.tick()
     sleep(2)
   end
 end
@@ -1296,13 +1331,15 @@ function mods.take(id, n, r, deep)
   n = n - got
   if n <= 0 then return end
   local x = mods.list[mods.at[id]]
+  local brewed = not mods.can[full] and mods.brews(id)
   if mods.can[full] and not x then x = mods.recipe(full); if not x then r.maybe[id] = (r.maybe[id] or 0) + n; r.unsure = true; return end end
   r.steps = (r.steps or 0) + 1
-  if not mods.can[full] or r.path[full] or deep > 20 or r.steps > 2000 then      -- path: ingots out of blocks out of ingots
+  if not mods.can[full] and not brewed or r.path[full] or deep > 20 or r.steps > 2000 then      -- path: ingots out of blocks out of ingots
     if not r.bad[id] then r.bad[#r.bad + 1] = id end
     r.bad[id] = (r.bad[id] or 0) + n
     return
   end
+  if brewed then r.brew[id] = (r.brew[id] or 0) + n; end
   local y = x.yield or x.y
   local times = math.ceil(n / y)
   r.path[full] = true
@@ -1311,7 +1348,7 @@ function mods.take(id, n, r, deep)
   r.stock[full] = r.stock[full] + times * y - n
 end
 function mods.try(parts, times, quick)
-  local r = { stock = {}, bad = {}, maybe = {}, path = {}, quick = quick }
+  local r = { stock = {}, bad = {}, maybe = {}, path = {}, brew = {}, quick = quick }
   for _, p in ipairs(parts) do mods.take(p[1], p[2] * times, r, 1) end
   return r
 end
@@ -1328,20 +1365,46 @@ function mods.makes(i)                      -- how many, and whether a pattern s
   return lo * x.yield, unsure
 end
 function mods.pattern(i) return mods.can[mods.full(mods.list[i][2])] end
+function mods.able(i) return mods.pattern(i) or mods.brews(mods.list[i][2]) end
 function mods.save() save("stockkeep.orders", mods.orders) end
 function mods.order(i, n)
   local it = mods.pattern(i)
   if not it then return end
   mods.uid = (mods.uid or 0) + 1
-  mods.orders[#mods.orders + 1] = { key = "order " .. mods.uid .. " " .. it.key, craft = it.key, name = it.name, nbt = it.nbt, label = mods.list[i][3], n = n, tier = mods.list[i][1] }
+  mods.orders[#mods.orders + 1] = { key = "order " .. mods.uid .. " " .. it.key, craft = it.key, name = it.name, nbt = it.nbt, label = mods.list[i][3], n = n, id = mods.list[i][2], sent = {} }
   mods.save(); log("ordered " .. n .. " " .. mods.list[i][3])
 end
 function mods.drop(e)
   for j, o in ipairs(mods.orders) do if o == e then table.remove(mods.orders, j); break end end
+  if e.tag then mods.brew.cmd({ what = "cancel", tag = e.tag }) end
   state[e.key] = nil; mods.save()
+end
+-- the potions an order is short of, brewed first: true while it has to wait for them
+function mods.waits(e, now)
+  local i = e.id and mods.at[e.id]
+  if not i or not mods.brew.id then return false end
+  if not all then set(e, "looking in the ME", C.lightGray); return true end
+  mods.look()
+  local r = mods.plan(i, e.n)
+  if not next(r.brew) then return false end
+  if r.bad[1] then
+    set(e, "short " .. commas(r.bad[r.bad[1]]) .. " " .. mods.called(r.bad[1]), C.red); return true
+  end
+  e.tag = e.tag or ("%.0f"):format(os.epoch("utc")) .. " " .. e.key
+  e.sent = e.sent or {}
+  local what
+  for id, n in pairs(r.brew) do
+    what = what or commas(n) .. " " .. mods.called(id)
+    if not e.sent[id] or now < e.sent[id] or now - e.sent[id] > 900 then     -- told once; again if nothing came of it
+      e.sent[id] = now; mods.brew.cmd({ what = "order", id = id, n = n, tag = e.tag }); mods.save()
+    end
+  end
+  set(e, "brewing " .. what, C.yellow); lastAll = math.min(lastAll, now - CFG.listAll + 20)      -- look in the ME a bit more often
+  return true
 end
 -- hand the orders to the ME, one craft each; the ME makes the lower modules and potions itself
 function mods.work(now, crafting, room)
+  ui.orders = #mods.orders > 0            -- the whole ME is listed while something is ordered
   for j = #mods.orders, 1, -1 do
     local e = mods.orders[j]; local s = st(e)
     if e.going then
@@ -1357,6 +1420,7 @@ function mods.work(now, crafting, room)
     elseif now - started < CFG.startWait then set(e, "starting up", C.lightGray)
     elseif not can[e.craft] then set(e, "no pattern in the ME", C.red)
     elseif now < (s.tryAfter or 0) then
+    elseif mods.waits(e, now) then
     elseif room <= 0 then set(e, "waiting for a CPU", C.lightGray)
     else
       s.asked = e.n
@@ -1374,6 +1438,7 @@ function mods.draw(m, name, w, h, hits, mode)
   local pick = mode == "modules" and mods.pick[name]
   if pick then
     local x, n, it = mods.list[pick], mods.amount[name], mods.pattern(pick)
+    local pot = mods.brews(x[2]) and mods.brew.state.pots[x[2]]
     button(m, hits, 2, 3, " < Back ", C.gray, "modback"); put(m, 12, 3, fit(x[3], w - 13), C.yellow)
     local many, more = mods.makes(pick)
     local t = "In the ME: " .. commas(mods.have[mods.full(x[2])] or 0)
@@ -1384,17 +1449,19 @@ function mods.draw(m, name, w, h, hits, mode)
       local t, col = "have " .. compact(have), C.lime
       if have < need then
         local one = mods.try({ { p[1], need } }, 1)
-        if not mods.can[mods.full(p[1])] then t, col = "short " .. commas(need - have) .. ", no pattern", C.red
+        if not mods.can[mods.full(p[1])] and not mods.brews(p[1]) then t, col = "short " .. commas(need - have) .. ", no pattern", C.red
         elseif one.bad[1] then t, col = "short " .. commas(need - have), C.red
-        else t, col = "ME crafts " .. commas(need - have), one.unsure and C.yellow or C.lime end
+        else t, col = (one.brew[p[1]] and "brews " or "ME crafts ") .. commas(need - have), one.unsure and C.yellow or C.lime end
       end
       rowBg = i % 2 == 0 and C.brown or nil; band(m, y, w)
       put(m, 2, y, fit(commas(need) .. " x " .. mods.called(p[1]), w - #t - 4)); put(m, w - #t, y, t, col); y = y + 1
     end
     rowBg = nil; y = y + 1
-    if not it then put(m, 2, y, fit("No pattern for this one in the ME yet.", w - 2), C.red); y = y + 1 end
+    if pot then
+      put(m, 2, y, fit("Brewer: keeps " .. commas(pot[2]) .. (pot[3] ~= "" and ", " .. pot[3] or "") .. (pot[5] > 0 and ", " .. commas(pot[5]) .. " ordered" or ""), w - 2), pot[4] and C.orange or C.lightBlue); y = y + 1
+    elseif not it then put(m, 2, y, fit(x[1] == 5 and "No brewer heard and no pattern in the ME." or "No pattern for this one in the ME yet.", w - 2), C.red); y = y + 1 end
     if not r.bad[1] then
-      if it then put(m, 2, y, fit(r.unsure and "Still reading the patterns of the yellow ones." or r.steps and "Ready: the ME crafts what is missing." or "Ready: the ME has all it takes.", w - 2), r.unsure and C.yellow or C.lime) end; y = y + 1
+      if it or pot then put(m, 2, y, fit(r.unsure and "Still reading the patterns of the yellow ones." or next(r.brew) and "Ready: the potions are brewed first." or r.steps and "Ready: the ME crafts what is missing." or "Ready: the ME has all it takes.", w - 2), r.unsure and C.yellow or C.lime) end; y = y + 1
     else
       local room = math.max(1, h - 6 - y)
       for i = 1, math.min(#r.bad, room) do
@@ -1410,9 +1477,11 @@ function mods.draw(m, name, w, h, hits, mode)
     bx = bx + 1
     for _, k in ipairs({ 1, 2, 4, 8, 16 }) do local t = " " .. k * x.yield .. " "
       if bx + #t <= w then button(m, hits, bx, y + 1, t, k * x.yield == n and C.green or C.blue, "modamount", k * x.yield) end; bx = bx + #t + 1 end
-    if it then
+    if it or pot then
       button(m, hits, 2, y + 3, "   Make " .. commas(n) .. "   ", C.lime, "modmake", pick, C.black)
-      if w >= 34 then button(m, hits, 18, y + 3, byKey[it.key] and " On the Stock list " or " Keep stocked ", C.gray, "name", it) end
+      if pot then button(m, hits, 18, y + 3, " Keep " .. commas(n) .. " ", C.gray, "modkeep", pick)
+        if pot[2] > 0 and w >= 40 then button(m, hits, 29, y + 3, " Keep none ", C.gray, "modkeep0", pick) end
+      elseif w >= 34 then button(m, hits, 18, y + 3, byKey[it.key] and " On the Stock list " or " Keep stocked ", C.gray, "name", it) end
     end
     return
   end
@@ -1437,12 +1506,16 @@ function mods.draw(m, name, w, h, hits, mode)
     return
   end
   local group, bx, without = mods.group[name] or 0, 1, 0
-  for i in ipairs(mods.list) do if not mods.pattern(i) then without = without + 1 end end
+  for i in ipairs(mods.list) do if not mods.able(i) then without = without + 1 end end
   local top = 3                              -- the line the tabs end on: a narrow monitor takes two or three
   for g = 0, mods.nopat do
     local t = " " .. (g == 0 and "All" or g == mods.nopat and "No pattern " .. without or mods.groups[g]) .. " "
     if bx + #t - 1 > w and h > 20 then top, bx = top + 1, 1; band(m, top, w, C.gray) end
     if bx + #t - 1 <= w then button(m, hits, bx, top, t, g == group and C.green or C.gray, "modgroup", g); bx = bx + #t end
+  end
+  if mods.brew.up() and not (ui.message and os.clock() - ui.messageAt < 12) then
+    local b = mods.brew.state
+    put(m, 2, 2, fit("Brewer: " .. tostring(b.status), w - 2 - (ui.tight or 0)), b.bad and C.red or C.lightGray)
   end
   local across = math.max(1, math.min(4, math.floor(w / 40)))
   local wide, rows, find = math.floor(w / across), h - 1 - top, ui.search:lower()
@@ -1450,7 +1523,7 @@ function mods.draw(m, name, w, h, hits, mode)
   col = cols[1]
   for i, x in ipairs(mods.list) do
     if (find == "" or x[3]:lower():find(find, 1, true) or x.short:lower():find(find, 1, true))
-      and (group == 0 or group == x[1] or group == mods.nopat and not mods.pattern(i)) then
+      and (group == 0 or group == x[1] or group == mods.nopat and not mods.able(i)) then
       if #col >= rows or #col > 0 and x[1] ~= last and #col + 2 > rows then col, last = {}, nil; cols[#cols + 1] = col end
       if x[1] ~= last then col[#col + 1] = mods.groups[x[1]]; last = x[1] end
       col[#col + 1] = i
@@ -1471,7 +1544,7 @@ function mods.draw(m, name, w, h, hits, mode)
       else
         local x, have = mods.list[at], mods.have[mods.full(mods.list[at][2])] or 0
         local t, tc, n, more = "no pattern", C.orange, 0, nil
-        if mods.pattern(at) then
+        if mods.able(at) then
           n, more = mods.makes(at)
           t, tc = compact(n) .. (more and "+" or ""), more and C.yellow or n > 0 and C.lime or C.lightGray
         end
@@ -1706,7 +1779,7 @@ local function draw(name, m)
     button(m, hits, x, 1, t[2], on and C.white or C.gray, t[1], nil, on and C.black or C.white)
     x = x + #t[2] + gap
   end end
-  local fresh = update.stockkeep or update.seedmaker or update.fusion
+  local fresh = update.stockkeep or update.seedmaker or update.fusion or update.brewer
   if w - 8 > x then
     if fresh then button(m, hits, w - 8, 1, " UPDATE ", C.lime, "update", nil, C.black)
     else button(m, hits, w - #VERSION, 1, VERSION, C.blue, "lookup", nil, C.lightBlue) end
@@ -1903,6 +1976,11 @@ local function touch(name, x, y)
       elseif a == "modpick" then mods.pick[name], mods.amount[name] = e, mods.list[e].yield
       elseif a == "modback" then mods.pick[name] = nil
       elseif a == "modamount" then mods.amount[name] = math.max(mods.list[mods.pick[name]].yield, math.min(999, e))
+      elseif a == "modkeep" or a == "modkeep0" then
+        local n = a == "modkeep" and mods.amount[name] or 0
+        mods.brew.cmd({ what = "keep", id = mods.list[e][2], n = n }); say(n > 0 and "The brewer keeps " .. n .. " x " .. mods.list[e][3] .. "." or "The brewer stops keeping " .. mods.list[e][3] .. ".")
+      elseif a == "modmake" and mods.brews(mods.list[e][2]) then
+        mods.brew.cmd({ what = "order", id = mods.list[e][2], n = mods.amount[name] }); say("The brewer makes " .. mods.amount[name] .. " x " .. mods.list[e][3] .. "."); mods.pick[name] = nil
       elseif a == "modmake" then
         mods.order(e, mods.amount[name]); say(mods.amount[name] .. " x " .. mods.list[e][3] .. " ordered."); mods.pick[name] = nil
         ui.mode[name], ui.page[name] = "modulequeue", 1
@@ -1943,6 +2021,7 @@ for n, m in pairs(ui.mode) do if m == "item" then ui.mode[n] = "home" elseif m =
 ui.mode["#fields"] = nil
 seeds.id = tonumber(load(SEED_FILE).id)
 fusion.id = tonumber(load(FUSE_FILE).id)
+mods.brew.id = tonumber(load("stockkeep.brewer").id)
 planted = load(PLANT_FILE)
 for _, e in ipairs(load("stockkeep.orders")) do
   if type(e) == "table" and e.name and e.craft and tonumber(e.n) then mods.uid = (mods.uid or 0) + 1; e.key = "order " .. mods.uid .. " " .. e.craft; mods.orders[#mods.orders + 1] = e end
@@ -1985,7 +2064,7 @@ local function screens()
     elseif ev == "ae_crafting" then redraw = jobEvent(a, b, c)
     elseif ev == "peripheral" or ev == "peripheral_detach" then sized[a] = nil; findBridge(); openModems()
     elseif ev == "modem_message" then redraw = false; if b == LIVE_CHANNEL then castleMail(eventData) end
-    elseif ev == "rednet_message" then redraw = c == PROTO and seedMail(a, b) or c == fusion.proto and fusionMail(a, b)
+    elseif ev == "rednet_message" then redraw = c == PROTO and seedMail(a, b) or c == fusion.proto and fusionMail(a, b) or c == mods.brew.proto and mods.brew.mail(a, b)
     elseif ev == "char" then
       ui.search = ui.search .. a; for n in pairs(ui.page) do ui.page[n] = 1 end
     elseif ev == "key" and a == keys.backspace then ui.search = ui.search:sub(1, -2)

@@ -6,6 +6,7 @@ are still the Minecraft 1.6.4 ones.
 
 `atm10/stockkeep.lua` keeps an ME system stocked (needs an ME Bridge from Advanced Peripherals).
 `atm10/fusion.lua` runs a Draconic Evolution Fusion Crafting Core; stockkeep's Fusion page orders from it. How to set it up is at the top of the file.
+`atm10/brewer.lua` keeps potions stocked with ordinary brewing stands; stockkeep's Modules page has it brew what a module is short of. How to set it up is at the top of the file.
 `atm10/seedmaker.lua` runs a Mystical Agriculture infusion altar; stockkeep's Seeds page can order from
 it over wireless modems. Both update themselves from `atm10/versions` when UPDATE is tapped.
 
