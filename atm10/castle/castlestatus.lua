@@ -3,7 +3,7 @@
 -- everywhere; without one only when they're home. STOP: every turtle freezes where it is. HOME: they fly home and rest. GO: on with the work.
 -- - and +: how many of them work at the same time, the others rest at home. With the file claude.key on it, the computer sends a report every five minutes.
 -- The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
-local V, CH, ORDERS = "2.0.2", 4471, 4473
+local V, CH, ORDERS = "2.1", 4471, 4473
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -32,6 +32,18 @@ local function screen()
   if mon then mon.setTextScale(0.5); for c, rgb in pairs(INK) do mon.setPaletteColour(c, rgb) end end
   W, H = out.getSize(); buf = window.create(out, 1, 1, W, H, false)
 end
+
+---------------------------------------------------------------- the parts: after the digging the rest of the 5x5 goes in three parts, so it fits into 14 loaded chunks
+local PART = 0                                              -- 0 while they dig, then 1 to 3
+local SECT = { hours = { { 0.9, 1.2, 1.4 }, { 0.9, 1.5, 2.1 }, { 0.9, 1.7, 2.6 } } }      -- drying, building, finishing of each part
+function SECT.crew(p, n) if p == 0 then return true elseif p == 2 then return n <= 16 or n >= 33 and n <= 45 end return n <= (p == 1 and 32 or 16) end      -- the same as in deep.lua
+function SECT.of(z) return z < 16 and 1 or z < 48 and 2 or 3 end
+function SECT.owner(z)                                      -- who does row z (the same as in plan.js)
+  if z < 16 then return z + 17 elseif z > 47 then return z - 47 end
+  local k = z - 15 - (z > 22 and 1 or 0) - (z > 33 and 1 or 0) - (z > 46 and 1 or 0); return k <= 16 and k or k + 16
+end
+-- the loaders, north on top: A and B are the two players with 7 each, small letters: that one stays where it was
+SECT.map = { { "abAAB", "aAbbB", "a.bb.", "a....", "....." }, { ".ba..", "..bb.", "aAbbB", "aAAAB", "....." }, { ".ba..", "..bb.", "..bb.", "..aab", "AAAAB" } }
 
 ---------------------------------------------------------------- the pictures
 local PIC, VIEWS = {}, {}
@@ -69,7 +81,7 @@ do
     heard = function(m)                                     -- every message of a turtle; true when something has to be saved
       if not m.deep or type(m.stage) ~= "number" then return end
       P[m.n] = { stage = m.stage, idle = m.idle, strip = m.strip, room = tonumber(m.room) or 0, board = m.board, v = tonumber(tostring(m.castle):match("^%d+%.%d+")) or 0 }
-      if m.stage >= 300 and m.stage < 400 and next(B.claims) then B = { claims = {}, started = {} }; return true end
+      if m.stage >= 300 and next(B.claims) then B = { claims = {}, started = {} }; return true end
       if m.strip then local c = B.claims[m.strip .. ":" .. tostring(m.room)]; if c and c.done and c.by == m.n then c.done = nil; return true end end      -- put back in time
     end,
     answer = function(m, crew)
@@ -110,7 +122,7 @@ local function happened(o, m)                               -- what's worth a li
   local a, b = plain(o), plain(m)
   if m.bad and (not o.bad or a:gsub("%d+", "") ~= b:gsub("%d+", "")) then log(m.n, b, true)
   elseif o.bad and not m.bad then log(m.n, "goes on again")
-  elseif m.idle and not o.idle then log(m.n, m.stage >= 500 and "is finished" or "is done, waits for the others")
+  elseif m.idle and not o.idle then log(m.n, m.stage >= 1000 and m.stage % 1000 == 500 and "is done with this part" or m.stage >= 500 and m.stage < 1000 and "is finished" or "is done, waits for the others")
   elseif a ~= b and b:match("^Going home") then log(m.n, b:sub(1, 1):lower() .. b:sub(2)) end
 end
 -- sharing: the turtles of the 5x5 ask me who digs which room. What I gave away is on disk before they hear it, so a restart changes nothing
@@ -130,6 +142,7 @@ local function hear(m, old)
   for _, k in ipairs({ "x", "y", "z" }) do m[k] = tonumber(m[k]) or 0 end
   if m.deep and not DEEP then deepMode(); T = {}; samples = {} elseif DEEP and not m.deep then return end
   crew = math.max(1, math.min(64, tonumber(m.crew) or crew)); if not home(m) then m.far = true end
+  if m.dug then m.idle = true end                           -- done digging, waits for the button
   m.t = os.clock(); if T[m.n] and T[m.n].far then m.far = true end
   if T[m.n] and not old then happened(T[m.n], m) end
   -- how far it was when, for the time left: once a minute, the last half hour
@@ -137,7 +150,7 @@ local function hear(m, old)
   local h, d = m.hist, math.max(0, math.min(1, (tonumber(m.done) or 0) / math.max(1, tonumber(m.of) or 1)))
   if not old and (#h == 0 or was - h[#h][1] >= 60) then h[#h + 1] = { was, d }; if #h > 41 then table.remove(h, 1) end end
   if not old and m.crash and not (p and p.crash == m.crash) and CRASHED then CRASHED(m) end
-  T[m.n] = m
+  T[m.n] = m; if DEEP then PART = math.max(PART, math.min(3, math.floor(m.stage / 1000))) end
   if DEEP and not old and BOARD.heard(m) then keepBoard() end
 end
 -- what I heard last is kept on disk, so a restart doesn't make me forget the ones that are out
@@ -154,15 +167,21 @@ if fs.exists("castle.seen") then
     if type(K.log) == "table" then LOG = K.log end if type(K.new) == "table" then newest, upAt = K.new, tonumber(K.newAt) or 0 end end
   for _, m in pairs(T) do m.t = os.clock() - (m.at and stamp() - m.at or 1e9) end
 end
-local function job(m) return math.max(1, math.min(5, math.floor(m.stage / 100))) end
+local function job(m) return math.max(1, math.min(5, math.floor(m.stage % 1000 / 100))) end
 local function part(m) if m.idle then return 1 end return math.max(0, math.min(1, (tonumber(m.done) or 0) / math.max(1, tonumber(m.of) or 1))) end
 local function upTo(n, j)                                  -- how far turtle n is with job j
   local m = T[n]; if not m then return 0 end
+  if PART > 0 then if j == 2 or not SECT.crew(PART, n) then return 1 elseif math.floor(m.stage / 1000) < PART then return 0 end end
   local k = job(m); return k > j and 1 or k < j and 0 or j == 3 and not m.idle and 0.5 or part(m)
 end
 local function sums()
   local F, known, all, of = {}, 0, 0, 0
   for n = 1, crew do if T[n] then known = known + 1 end end
+  if DEEP then                                               -- F: the jobs of this part, among those who are in it
+    for j = 1, 5 do local s, c = 0, 0; for n = 1, crew do if SECT.crew(PART, n) then s = s + upTo(n, j); c = c + 1 end end F[j] = s / c end
+    all, of = F[2] * HOURS[2], HOURS[2]; for p, h in ipairs(SECT.hours) do for q = 1, 3 do of = of + h[q]; all = all + h[q] * (p < PART and 1 or p == PART and F[q + 2] or 0) end end
+    return F, all / of, known
+  end
   for j = 1, 5 do local s = 0; for n = 1, crew do s = s + upTo(n, j) end F[j] = s / crew; all = all + F[j] * HOURS[j]; of = of + HOURS[j] end
   return F, all / of, known
 end
@@ -300,6 +319,10 @@ local function map(x0, y0, now, F, high)
 end
 -- the 5x5: a cut seen from the west, every turtle's strip fills up; and the same from above
 local function dugIn(n, r) local d = upTo(n, 2) * SUM; for i = 1, r - 1 do d = d - PASSES[i] end return math.max(0, math.min(1, d / PASSES[r])) end
+local function rowAt(z, j)                                 -- how far row z is with job j
+  if PART == 0 or j == 2 then return upTo(LANE[z], j) end
+  local q = SECT.of(z); return q < PART and 1 or q > PART and 0 or upTo(SECT.owner(z), j)
+end
 local function deepScene(x0, y0, w, h)
   local pw, ph = w * 2, h * 3; local k = math.max(142 / ph, 84 / pw); local left = math.floor((pw - 80 / k) / 2)
   dots(x0, y0, w, h, function(px, py)
@@ -311,9 +334,9 @@ local function deepScene(x0, y0, w, h)
     if y >= GROUND - 1 then return C.green end
     if z < -16 or z > 63 or y < -56 then return y > 52 and C.brown or C.magenta end
     local r = 7; for i = 1, 7 do if y > FLOORS[i + 1] then r = i; break end end
-    local n = LANE[z]; local built = upTo(n, 4) * 7 >= 7.5 - r
+    local n = LANE[z]; local built = rowAt(z, 4) * 7 >= 7.5 - r
     if y <= FLOORS[r] and y > FLOORS[r] - (r == 7 and 1 or 2) then return built and C.grey or C.purple end
-    if upTo(n, 5) * 7 >= 7.5 - r then return y >= FLOORS[r] - 4 and (z + 16) % 8 > 5 and C.orange or C.white end
+    if rowAt(z, 5) * 7 >= 7.5 - r then return y >= FLOORS[r] - 4 and (z + 16) % 8 > 5 and C.orange or C.white end
     if built then return C.lightGrey end
     local d = dugIn(n, r); return d > 0 and (FLOORS[r] - 2 - y + 0.5) / (FLOORS[r] - 2 - FLOORS[r + 1]) <= d and C.yellow or C.blue
   end, marks(function(m) return left + math.floor((m.z + 16) / k) end, function(m) return math.floor((84 - m.y) / k) end, true))
@@ -321,11 +344,21 @@ end
 local function deepMap(x0, y0, now)
   dots(x0, y0, 40, 27, function(px, py)
     local x, z = px - 32, py - 17; if not LANE[z] or x > 47 then return C.green end
-    local n = LANE[z]; if x >= -1 and z >= 0 and z < 48 then return upTo(n, 5) * 48 > math.max(0, x) and C.white or C.grey end
+    local n = LANE[z]; if x >= -1 and z >= 0 and z < 48 then return rowAt(z, 5) * 48 > math.max(0, x) and C.white or C.grey end
     local long = n < 16 or n > 33; local u = (x + 32) / (long and 80 or 31)
-    if u < upTo(n, 5) then return C.white elseif u < upTo(n, 4) then return C.lightGrey elseif u < upTo(n, 2) then return C.yellow end
+    if u < rowAt(z, 5) then return C.white elseif u < rowAt(z, 4) then return C.lightGrey elseif u < upTo(n, 2) then return C.yellow end
     return C.purple
   end, marks(function(m) return m.x + 32 end, function(m) return m.z + 17 end, true))
+end
+-- the 5x5 chunks with the loaders for part p; w: the computer and the ME Bridge stand in the second one of the top row
+local function loaders(x0, y0, p)
+  local M = SECT.map[p]; at(x0, y0, " NORTH" .. (" "):rep(24), C.lightGrey)
+  for r = 1, 5 do for c = 1, 5 do
+    local q = M[r]:sub(c, c); local bg = q == "." and C.blue or q:upper() == "A" and (q == "A" and C.lime or C.green) or (q == "B" and C.yellow or C.orange)
+    for i = 0, 2 do at(x0 + (c - 1) * 7, y0 + 1 + (r - 1) * 4 + i, i == 1 and (q == "." and "      " or q:match("%u") and " NEW  " or " stay ") or "      ", C.black, bg) end
+  end end
+  at(x0, y0 + 21, "  ", nil, C.lime); at(x0 + 3, y0 + 21, "you: 7", C.white); at(x0 + 13, y0 + 21, "  ", nil, C.yellow); at(x0 + 16, y0 + 21, "your friend: 7", C.white)
+  at(x0, y0 + 22, "NEW: put a loader there. stay: leave it", C.lightGrey)
 end
 local function hm(h) if h < 0.95 then return math.max(1, math.floor(h * 60 + 0.5)) .. " min" end return ("%.1f h"):format(h) end
 local function list(L)                                     -- 1 2 3 5 -> 1-3 5
@@ -355,8 +388,8 @@ local function updateLine()
   return n .. " of " .. crew .. " have " .. want .. (wired and ". The others get it when they come home." or ". I need the wired modem to tell the others.")
 end
 ---------------------------------------------------------------- STOP, HOME, GO and how many at once: said again every three seconds, so whoever gets loaded later hears it too
-local ORDER = { act = nil, max = nil, on = {} }             -- act: nil as long as nobody has touched a button
-if fs.exists("castle.order") then local h = fs.open("castle.order", "r"); local ok, o = pcall(textutils.unserialise, h.readAll()); h.close(); if ok and type(o) == "table" then ORDER.act, ORDER.max = o.act, tonumber(o.max); for _, n in ipairs(type(o.on) == "table" and o.on or {}) do ORDER.on[n] = true end end end
+local ORDER = { act = nil, max = nil, part = nil, on = {} }             -- act: nil as long as nobody has touched a button
+if fs.exists("castle.order") then local h = fs.open("castle.order", "r"); local ok, o = pcall(textutils.unserialise, h.readAll()); h.close(); if ok and type(o) == "table" then ORDER.act, ORDER.max, ORDER.part, ORDER.dry = o.act, tonumber(o.max), tonumber(o.part), o.dry == true or nil; PART = math.max(PART, ORDER.part or 0); for _, n in ipairs(type(o.on) == "table" and o.on or {}) do ORDER.on[n] = true end end end
 local function onList()                                     -- who works: whoever was working already, then the lowest numbers that still have something to do
   if not ORDER.max or ORDER.max >= crew then ORDER.on = {}; return nil end
   local L, was = {}, ORDER.on
@@ -366,12 +399,13 @@ local function onList()                                     -- who works: whoeve
 end
 local kept
 local function keepOrder()
-  local L = {}; for n in pairs(ORDER.on) do L[#L + 1] = n end; table.sort(L); local now = tostring(ORDER.act) .. tostring(ORDER.max) .. " " .. table.concat(L, " "); if now == kept then return end
-  local h = fs.open("castle.order", "w"); if h then h.write(textutils.serialise({ act = ORDER.act, max = ORDER.max, on = L })); h.close(); kept = now end
+  local L = {}; for n in pairs(ORDER.on) do L[#L + 1] = n end; table.sort(L); local now = tostring(ORDER.act) .. tostring(ORDER.max) .. tostring(ORDER.part) .. tostring(ORDER.dry) .. " " .. table.concat(L, " "); if now == kept then return end
+  local h = fs.open("castle.order", "w"); if h then h.write(textutils.serialise({ act = ORDER.act, max = ORDER.max, part = ORDER.part, dry = ORDER.dry, on = L })); h.close(); kept = now end
 end
 local function order()
-  if not ORDER.act then return end
-  local L = onList(); keepOrder(); for _, w in pairs({ wired, air }) do w.transmit(ORDERS, CH, { castle = V, order = { act = ORDER.act, on = L } }) end
+  if PART > 0 then ORDER.part = PART end
+  if not ORDER.act and not ORDER.part then return end
+  local L = onList(); keepOrder(); for _, w in pairs({ wired, air }) do w.transmit(ORDERS, CH, { castle = V, order = { act = ORDER.act, on = L, part = ORDER.part, dry = ORDER.dry } }) end
 end
 local function give(act, max, text)
   ORDER.act, ORDER.max = act or ORDER.act or "go", max or ORDER.max; order(); local l = LOG[#LOG]; if max and l and l.n == "ALL" and l.text:match("at once$") and stamp() - l.t < 60 then LOG[#LOG] = nil end log("ALL", text)
@@ -401,7 +435,7 @@ local function reportText()
   local o, now = {}, stamp(); local function put(...) o[#o + 1] = table.concat({ ... }, "\t") end
   put("castle report", ("%.0f"):format(now), "dashboard " .. V, "newest " .. (newest and tostring(newest.deep) or "?"), "job " .. (DEEP and "5x5" or "castle"), "crew " .. crew)
   local sp = tps(); put("tps", sp and ("%.1f"):format(sp) or "?", "before", table.concat(SPEEDS, " ")); local L = {}; for n in pairs(ORDER.on) do L[#L + 1] = n end; table.sort(L)
-  put("order", tostring(ORDER.act), "at once " .. tostring(ORDER.max or crew), table.concat(L, " "))
+  put("order", tostring(ORDER.act), "at once " .. tostring(ORDER.max or crew), "part " .. PART, table.concat(L, " "))
   put("n", "seen", "version", "stage", "room", "strip", "done", "of", "x", "y", "z", "fuel", "flags", "message")
   for n = 1, crew do local m = T[n]
     if not m then put(n, "never") else
@@ -480,13 +514,15 @@ local function drawLog(x, y, w, h)
 end
 -- how long still: this job is done when its slowest turtle is, each at the speed it had in the last half hour. Then the jobs after it
 local function hoursLeft(now, F)
-  local later, speeds, open = 0, {}, {}; for j = now + 1, 5 do later = later + HOURS[j] end
-  if now == 3 then return later + (1 - F[3]) * HOURS[3] end
+  local later, speeds, open = 0, {}, {}; local H = HOURS
+  if DEEP then H = { 0, HOURS[2] }; for p, h in ipairs(SECT.hours) do if p == math.max(1, PART) then for q = 1, 3 do H[q + 2] = h[q] end elseif p > PART then later = later + h[1] + h[2] + h[3] end end end
+  for j = now + 1, 5 do later = later + H[j] end
+  if now == 3 then return later + (1 - F[3]) * H[3] end
   for n = 1, crew do local m = T[n]
-    if not m then open[#open + 1] = { 1 } elseif job(m) == now and not m.idle then
+    if not SECT.crew(PART, n) then elseif not m then open[#open + 1] = { 1 } elseif job(m) == now and not m.idle then
       local h = m.hist or {}; local a, b = h[1], h[#h]; local v = a and b[1] - a[1] >= 240 and b[2] > a[2] and (b[2] - a[2]) / (b[1] - a[1]) or nil
       open[#open + 1] = { 1 - part(m), v }; if v then speeds[#speeds + 1] = v end end end
-  table.sort(speeds); local mid = speeds[math.floor(#speeds / 2) + 1] or 1 / (HOURS[now] * 3600)
+  table.sort(speeds); local mid = speeds[math.floor(#speeds / 2) + 1] or 1 / (H[now] * 3600)
   local worst, all, list = 0, 0, {}
   for _, o in ipairs(open) do list[#list + 1] = o[1] / math.max(o[2] or mid, mid / 4); all = all + o[1] / (o[2] or mid) end
   if #list == 0 then return later end                      -- everybody is waiting for the next job
@@ -500,7 +536,10 @@ local function draw()
   local N = { ok = 0, home = 0, wait = 0, bad = 0, away = 0, quiet = 0, held = 0, none = 0 }; for n = 1, crew do local k = how(T[n]); N[k] = N[k] + 1 end
   local now, ready, put, of = 5, 0, 0, 0
   for n = 1, crew do local m = T[n]; if m then now = math.min(now, job(m)); if job(m) == 4 and m.idle then ready = ready + 1 end end end
+  if DEEP then now = 5; for n = 1, crew do local m = T[n]; if m and SECT.crew(PART, n) then now = math.min(now, math.floor(m.stage / 1000) < PART and 3 or math.max(2, job(m))) end end end
   if known == 0 then now = 1 end
+  local over = DEEP and PART < 3 and known == crew             -- this part is done: now the loaders move
+  if over then for n = 1, crew do local m = T[n]; if SECT.crew(PART, n) and not (m.idle and (PART == 0 and m.stage == 200 and (tonumber(tostring(m.castle):match("^%d+%.%d+")) or 0) >= 1.9 or m.stage == PART * 1000 + 500)) then over = false end end end
   for n = 1, crew do local m = T[n]; if m and job(m) == 5 then local o = tonumber(m.of) or 0; of = of + o; put = put + (m.idle and o or math.min(o, tonumber(m.done) or 0)) end end
   local s = samples[#samples]
   if known == crew and (not s or clock - s[1] > 60) then samples[#samples + 1] = { clock, all, put }; if #samples > 600 then table.remove(samples, 1) end end
@@ -510,7 +549,7 @@ local function draw()
 
   -- on top: how far this job is, and the numbers
   local f = yours and 1 or F[now]; local pct = math.floor(f * 100) .. "%"
-  local head = (" Crew %d   Job %d of 5   %s "):format(crew, now, JOBS[now]); at(1, 1, head, C.lightGrey); local bw = W - #head - #pct - 2
+  local head = (" Crew %d   Job %d of 5   %s "):format(crew, now, JOBS[now]); if DEEP then head = PART == 0 and " Digging, then 3 parts " or (" Part %d of 3   %s "):format(PART, JOBS[now]) end at(1, 1, head, C.lightGrey); local bw = W - #head - #pct - 2
   if bw > 9 then solid(#head + 1, 1, bw, f, C.lime) end at(W - #pct, 1, pct, C.white)
   local x = 2
   local function stat(label, value, c) if x + #label + #value + 1 > W then return end at(x, 2, label, C.lightGrey); at(x + #label + 1, 2, value, c or C.white); x = x + #label + #value + 4 end
@@ -525,9 +564,10 @@ local function draw()
   local rows = math.min(math.ceil(crew / cols), H - 6)
   if pw > 0 then
     local px, room = W - pw, H - 4; local ph = showMap and math.min(27, room) or cols == 2 and room or math.min(23, room)
-    if showMap then if ph == 27 then if DEEP then deepMap(px, 3, now) else map(px, 3, now, F, high) end end
+    if over and ph >= 23 then loaders(px, 4, PART + 1)
+    elseif showMap then if ph == 27 then if DEEP then deepMap(px, 3, now) else map(px, 3, now, F, high) end end
     elseif DEEP then deepScene(px, 3, pw, ph) elseif now == 5 or yours then castleScene(px, 3, pw, ph, now == 5 and high or 0) else digScene(px, 3, pw, ph, F) end
-    at(px, 3, showMap and " FROM ABOVE " or " FROM THE WEST ", C.black, C.lightGrey); touch[#touch + 1] = { px, W, 3, 2 + ph, "picture" }
+    at(px, 3, over and " LOADERS FOR PART " .. PART + 1 .. " " or showMap and " FROM ABOVE " or " FROM THE WEST ", C.black, C.lightGrey); touch[#touch + 1] = { px, W, 3, 2 + ph, "picture" }
     if cols == 1 or showMap then drawLog(px, 4 + ph, pw, H - 5 - ph) end
   end
 
@@ -556,6 +596,7 @@ local function draw()
   table.sort(order, function(p, q) if p.rank ~= q.rank then return p.rank < q.rank end if #p.who ~= #q.who then return #p.who > #q.who end return p.key < q.key end)
   local L = {}
   if yours then L[1] = { "Empty the house on top first, chests too: it gets taken down. Then tap START THE CASTLE twice, or press Y on any turtle.", C.yellow }
+  elseif over then L[1] = { (PART == 0 and "All dug!" or "Part " .. PART .. " is done.") .. " Put the loaders where the map shows, then tap START PART " .. PART + 1 .. " twice.", C.yellow }
   elseif next5 then L[1] = { "The castle stands! With the blocks for the 5x5 in the ME: tap DIG THE 5x5 twice, or press Y on any turtle.", C.yellow }
   elseif known == 0 then L[1] = { air and "Nobody heard yet. Turtles without an ender modem only report when they're home." or wired and "I only hear turtles that are home." or "I need a modem.", C.orange } end
   for _, g in ipairs(order) do L[#L + 1] = { g.key .. " (" .. (#g.who > 1 and "turtles " or "turtle ") .. list(g.who) .. ")", g.c } end
@@ -568,7 +609,7 @@ local function draw()
   -- the title bar, on the bottom row: nearest to you
   at(1, H, (" "):rep(W), nil, C.grey); local name = (DEEP and " 5x5 " or " CASTLE ") .. tostring(want or V) .. " "; at(1, H, name, C.white, C.cyan)
   local state, sc = "WORKING", C.lime
-  if known == 0 then state, sc = "NOBODY HEARD", C.orange elseif yours or next5 then state, sc = "WAITING FOR YOU", C.yellow elseif done then state, sc = "FINISHED", C.lightBlue
+  if known == 0 then state, sc = "NOBODY HEARD", C.orange elseif yours or next5 or over then state, sc = "WAITING FOR YOU", C.yellow elseif done then state, sc = "FINISHED", C.lightBlue
   elseif N.bad > 0 then state, sc = N.bad .. (N.bad > 1 and " NEED YOU" or " NEEDS YOU"), C.red elseif N.ok + N.away == 0 and N.wait > 0 then state, sc = "OUT OF BLOCKS", C.orange elseif N.ok + N.away == 0 and N.quiet > 0 then state, sc = "SILENT", C.red end
   if DEEP and known > 0 and ORDER.act == "stop" then state, sc = "STOPPED", C.red elseif DEEP and known > 0 and ORDER.act == "home" then state, sc = "SENT HOME", C.orange end
   at(#name + 2, H, state, sc, C.grey); local r = W + 1
@@ -581,6 +622,7 @@ local function draw()
     if act ~= "stop" then button(" STOP ", C.red, "stop") end
     r = r - 1; button(" + ", C.lightGrey, "more"); r = r + 1; button(" " .. math.min(crew, ORDER.max or crew) .. " at once ", C.white, "none"); r = r + 1; button(" - ", C.lightGrey, "less")
   end
+  if over then if clock < confirm then button(" LOADERS MOVED? TAP AGAIN ", C.red, "part") else button(" START PART " .. PART + 1 .. " ", C.lime, "part") end; button(SKIPDRY and " [x] NO WATER, SKIP DRYING " or " [ ] NO WATER, SKIP DRYING ", SKIPDRY and C.yellow or C.lightGrey, "dry") end
   if yours or next5 then local go = next5 and "deep" or 5
     if not wired then button(" NO WIRED MODEM ", C.orange, "none") elseif clock < confirm then button(next5 and " SURE? TAP AGAIN " or " HOUSE EMPTY? TAP AGAIN ", C.red, go) else button(next5 and " DIG THE 5x5 " or " START THE CASTLE ", C.lime, go) end
   end
@@ -606,6 +648,8 @@ while true do
         timer, pulse = os.startTimer(2), os.startTimer(0.5)      -- waiting for GitHub swallows every other event, the timers too: start them again
       elseif q[5] == "stop" then give("stop", nil, "STOP: everybody stays where they are") elseif q[5] == "home" then give("home", nil, "HOME: everybody comes home and rests") elseif q[5] == "go" then give("go", nil, "GO: on with the work")
       elseif q[5] == "more" or q[5] == "less" then local n = math.min(crew, ORDER.max or crew); n = q[5] == "more" and math.min(crew, (math.floor(n / 4) + 1) * 4) or math.max(4, (math.ceil(n / 4) - 1) * 4); give(nil, n, n .. " turtles at once")
+      elseif q[5] == "part" then if os.clock() < confirm then confirm = 0; PART = PART + 1; ORDER.part, ORDER.act, ORDER.dry = PART, "go", SKIPDRY or nil; SKIPDRY = nil; samples = {}; order(); log("ALL", "Part " .. PART .. " starts") else confirm = os.clock() + 10 end
+      elseif q[5] == "dry" then SKIPDRY = not SKIPDRY or nil
       elseif q[5] ~= "none" then if os.clock() < confirm then confirm = 0; for _ = 1, 3 do wired.transmit(CH, CH, { castle = V, go = q[5] }) end else confirm = os.clock() + 10 end end
       draw(); break end end
   elseif e == "peripheral" or e == "peripheral_detach" or e == "monitor_resize" or e == "term_resize" then screen() end
