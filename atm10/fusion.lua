@@ -1,4 +1,4 @@
--- Fusion 1.0 : runs a Draconic Evolution Fusion Crafting Core for stockkeep (All the Mods 10).
+-- Fusion 1.1 : runs a Draconic Evolution Fusion Crafting Core for stockkeep (All the Mods 10).
 -- Order things on stockkeep's Fusion page. Everything comes out of the ME, the finished item goes back in.
 -- Steps in between are made too: ordering a Draconic Sword makes the Wyvern Sword first if the ME has none.
 -- Set up: 1. this computer touches the Fusion Crafting Core (it starts the core with redstone)
@@ -7,7 +7,7 @@
 --         4. power for the injectors
 -- Keep cables and modems out of the straight line between an injector and the core.
 -- Save it as startup.lua so it starts by itself.
-local VERSION = "1.0"
+local VERSION = "1.1"
 local STATE = "fusion.db"
 
 -- group, injectors needed (1 basic 2 wyvern 3 draconic 4 chaotic), power, what (*n = n come out), what goes in the
@@ -127,7 +127,7 @@ do
     loaded = d.loaded == true
     if type(d.job) == "table" and BYID[d.job.id] then job = d.job end
     for _, o in ipairs(d.queue) do if BYID[o.id] and tonumber(o.want) then
-      uid = uid + 1; queue[#queue + 1] = { id = o.id, want = o.want, made = tonumber(o.made) or 0, uid = uid, placed = tonumber(o.placed) or 0, fin = tonumber(o.fin) } end end
+      uid = uid + 1; queue[#queue + 1] = { id = o.id, want = o.want, made = tonumber(o.made) or 0, uid = uid, placed = tonumber(o.placed) or 0, fin = tonumber(o.fin), tag = o.tag } end end
   end
 end
 
@@ -592,16 +592,17 @@ local function install(what, path)        -- true, or nil and why not
 end
 
 ------------------------------------------------------------------------------------------ what every button does
-local function order(id, n)
+local function order(id, n, tag)          -- tag: stockkeep ordered it for a module, so it is kept apart from your own orders
   local r, o = BYID[id], nil
   n = math.ceil(n / r.out) * r.out
-  for _, q in ipairs(queue) do if q.id == id and q.made < q.want then o = q end end
+  for _, q in ipairs(queue) do if q.id == id and q.tag == tag and q.made < q.want then o = q end end
   count = count + 1
   if o then o.want, o.wait = math.min(9999, o.want + n), nil
-  else uid = uid + 1; queue[#queue + 1] = { id = id, want = n, made = 0, uid = uid, placed = count } end
+  else uid = uid + 1; queue[#queue + 1] = { id = id, want = n, made = 0, uid = uid, placed = count, tag = tag } end
   for k, a in pairs(asked) do if a.bad then asked[k] = nil end end   -- try those again now
 end
 local function remove(id) for k, o in ipairs(queue) do if o.uid == id then table.remove(queue, k); return end end end
+local function cancel(tag) for k = #queue, 1, -1 do if queue[k].tag == tag then table.remove(queue, k) end end end
 local function clearDone() for k = #queue, 1, -1 do if queue[k].made >= queue[k].want then table.remove(queue, k) end end end
 local function setTier(t) tier = t; for _, o in ipairs(queue) do o.wait = nil end if problem and problem:find("^Which") then problem = "Starting" end end
 
@@ -656,7 +657,7 @@ local function openModems()
 end
 local function catalogue()
   local l = {}
-  for i, r in ipairs(LIST) do l[i] = { r.id, r.label, r.group, r.tier, r.out, r.power, r.round } end
+  for i, r in ipairs(LIST) do l[i] = { r.id, r.label, r.group, r.tier, r.out, r.power, r.round, r.item, r.parts } end
   local wired = {}
   for _, n in ipairs(peripheral.getNames()) do wired[#wired + 1] = n .. " = " .. table.concat({ peripheral.getType(n) }, ", ") end
   rednet.send(link, { type = "list", list = l, groups = GROUPS, tiers = TIERS, wired = wired }, PROTO)
@@ -671,7 +672,7 @@ local function news()
   local q = {}
   for i, o in ipairs(queue) do
     local r, done = BYID[o.id], o.made >= o.want
-    q[i] = { o.uid, r.label, o.made, o.want, done and "Done, in your ME" or o.note or "Waiting its turn", o.bad and not done or false, r.tier }
+    q[i] = { o.uid, r.label, o.made, o.want, done and "Done, in your ME" or o.note or "Waiting its turn", o.bad and not done or false, r.tier, o.tag or false }
   end
   return { type = "state", queue = q, status = status, bad = statusCol == colors.red, paused = paused, ack = ack, version = VERSION, oops = updateNote, tier = tier, injectors = #inj }
 end
@@ -696,11 +697,12 @@ local function heard(from, m)
   elseif m.type == "cmd" and type(m.seq) == "number" then
     if m.seq > ack then
       ack = m.seq
-      if m.what == "add" and BYID[m.id] and type(m.n) == "number" and m.n >= 1 and m.n <= 9999 and m.n % 1 == 0 then order(m.id, m.n)
+      if m.what == "add" and BYID[m.id] and type(m.n) == "number" and m.n >= 1 and m.n <= 9999 and m.n % 1 == 0 then order(m.id, m.n, type(m.tag) == "string" and m.tag or nil)
       elseif m.what == "update" then updateNow, updateNote = true, nil
       elseif m.what == "remove" then remove(m.uid)
       elseif m.what == "pause" then paused = m.on == true
       elseif m.what == "tier" and TIERS[m.tier] then setTier(m.tier)
+      elseif m.what == "cancel" and type(m.tag) == "string" then cancel(m.tag)
       elseif m.what == "clear" then clearDone() end
       save(); dirty = true
     end
@@ -709,6 +711,7 @@ local function heard(from, m)
 end
 local function radio()
   openModems()
+  if link then catalogue() end            -- stockkeep may still have the list of an older version
   local timer = os.startTimer(1)
   while true do
     local e, a, b, c = os.pullEvent()

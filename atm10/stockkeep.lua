@@ -27,7 +27,7 @@
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.30"
+local VERSION = "v1.31"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -666,6 +666,8 @@ local function fusionMail(from, m)        -- true when the screens should be dra
     if not fusion.id then fusion.id = from; save(FUSE_FILE, { id = from }); log("linked to the fusion computer, " .. from) end
     if fusion.list and #fusion.list ~= #m.list then fusion.pick = {} end
     fusion.list, fusion.groups, fusion.tiers, fusion.wired = m.list, m.groups, m.tiers, m.wired
+    fusion.by, mods.n = {}, {}             -- cores and crystals (group 1) by item, for the modules; never gear
+    for _, x in ipairs(m.list) do if x[3] == 1 and type(x[8]) == "string" and type(x[9]) == "table" then fusion.by[x[8]] = { id = x[1], label = x[2], tier = x[4], y = x[5], round = x[7], p = x[9] } end end
   elseif not fusion.id then return false
   elseif m.type == "stock" and type(m.n) == "table" then
     fusion.n = m.n
@@ -707,6 +709,16 @@ function mods.brew.tick()
   local c = b.send[1]
   if c and os.clock() > c.till then b.send = {}; say("The brewer didn't answer. Is it on and in range?")
   elseif c and b.id then rednet.send(b.id, c, b.proto) end
+end
+-- how the fusion computer makes this, if it is on and has the injectors for it
+function mods.fuses(full)
+  local s, f = fusion.state, fusion.by and fusion.by[full]
+  if f and s and fusionUp() and s.tier and f.tier <= s.tier and f.round <= (tonumber(s.injectors) or 0) then return f end
+end
+function mods.whyNot(full)                   -- why nothing makes it
+  if fusion.by and fusion.by[full] then return fusionUp() and ", weak injectors" or ", fusion is off" end
+  for _, x in ipairs(fusion.list or {}) do if not x[8] and x[3] == 1 and "draconicevolution:" .. x[1] == full then return ", update fusion" end end
+  return ", no pattern"
 end
 function mods.brews(id) return id:sub(1, 1) == "!" and mods.brew.up() and mods.brew.state.pots[id] ~= nil end
 -- looks for new versions, and installs them when UPDATE is tapped: the other computers first, then this one
@@ -1258,7 +1270,8 @@ end
 function mods.called(id)
   local x = mods.list[mods.at[id]]
   if x then return x[3] end
-  local it = mods.can[mods.full(id)] or mods.seen[mods.full(id)]
+  local full = mods.full(id)
+  local it = mods.can[full] or mods.seen[full] or fusion.by and fusion.by[full]
   return it and it.label or (id:gsub("^.*:", ""):gsub("_", " "):gsub("(%a)(%a*)", function(a, b) return a:upper() .. b end))
 end
 -- what the ME holds and can craft, by the ids used here; made again after every look at the ME
@@ -1266,7 +1279,9 @@ end
 function mods.id(it) return it.pot or it.nbt and not it.name:find("^draconicevolution:item_") and it.key or it.name end
 function mods.look()
   if mods.from == can and mods.all == all then return end
-  local fresh, n = mods.all ~= all, 0        -- counted again once a minute, or when a pattern came or went: it is a lot of sums
+  local fus = fusionUp() and fusion.state and tostring(fusion.state.tier) .. " " .. tostring(fusion.state.injectors)
+  local fresh, n = mods.all ~= all or fus ~= mods.fus, 0        -- counted again once a minute, or when a pattern came or went: it is a lot of sums
+  mods.fus = fus
   mods.from, mods.all, mods.can, mods.have, mods.seen, mods.used = can, all, {}, {}, {}, {}
   for _, l in ipairs({ all or {}, can }) do for _, it in pairs(l) do
     local id = mods.id(it)
@@ -1335,10 +1350,15 @@ function mods.take(id, n, r, deep)
   n = n - got
   if n <= 0 then return end
   local x = mods.list[mods.at[id]]
-  local brewed = not mods.can[full] and mods.brews(id)
-  if mods.can[full] and not x then x = mods.recipe(full); if not x then r.maybe[id] = (r.maybe[id] or 0) + n; r.unsure = true; return end end
+  local able, fuse = mods.can[full], mods.fuses(full)
+  local brewed = not able and mods.brews(id)
+  if able and not x then x = mods.recipe(full); if not x then r.maybe[id] = (r.maybe[id] or 0) + n; r.unsure = true; return end end
+  -- the ME goes first, unless that comes back to what is being made: awakened ingots out of blocks out of ingots
+  if able and fuse then for _, p in ipairs(x.p or {}) do if r.path[p[1]] then able = nil end end end
+  if able or brewed then fuse = nil end
+  if fuse then x = fuse end
   r.steps = (r.steps or 0) + 1
-  if not mods.can[full] and not brewed or r.path[full] or deep > 20 or r.steps > 2000 then      -- path: ingots out of blocks out of ingots
+  if not able and not brewed and not fuse or r.path[full] or deep > 20 or r.steps > 2000 then      -- path: ingots out of blocks out of ingots
     if not r.bad[id] then r.bad[#r.bad + 1] = id end
     r.bad[id] = (r.bad[id] or 0) + n
     return
@@ -1346,13 +1366,15 @@ function mods.take(id, n, r, deep)
   if brewed then r.brew[id] = (r.brew[id] or 0) + n; end
   local y = x.yield or x.y
   local times = math.ceil(n / y)
+  local inside = r.inside
+  if fuse then if not inside then r.fuse[full] = (r.fuse[full] or 0) + times * y end; r.inside = true end      -- what goes into a fusion craft the fusion computer sees to
   r.path[full] = true
   for _, p in ipairs(x.parts or x.p) do mods.take(p[1], p[2] * times, r, deep + 1) end
-  r.path[full] = nil
+  r.path[full], r.inside = nil, inside
   r.stock[full] = r.stock[full] + times * y - n
 end
 function mods.try(parts, times, quick)
-  local r = { stock = {}, bad = {}, maybe = {}, path = {}, brew = {}, quick = quick }
+  local r = { stock = {}, bad = {}, maybe = {}, path = {}, brew = {}, fuse = {}, quick = quick }
   for _, p in ipairs(parts) do mods.take(p[1], p[2] * times, r, 1) end
   return r
 end
@@ -1378,23 +1400,71 @@ function mods.order(i, n)
   mods.orders[#mods.orders + 1] = { key = "order " .. mods.uid .. " " .. it.key, craft = it.key, name = it.name, nbt = it.nbt, label = mods.list[i][3], n = n, id = mods.list[i][2], sent = {} }
   mods.save(); log("ordered " .. n .. " " .. mods.list[i][3])
 end
+function mods.unfuse(e)
+  if e.fused and fusionUp() then fusionCmd({ what = "cancel", tag = e.tag .. "#" .. e.fused }) end
+  e.fused = nil
+end
 function mods.drop(e)
   for j, o in ipairs(mods.orders) do if o == e then table.remove(mods.orders, j); break end end
-  if e.tag then mods.brew.cmd({ what = "cancel", tag = e.tag }) end
+  if e.tag and mods.brew.id then mods.brew.cmd({ what = "cancel", tag = e.tag }) end
+  mods.unfuse(e)
   state[e.key] = nil; mods.save()
 end
--- the potions an order is short of, brewed first: true while it has to wait for them
+-- the cores an order is short of, fused first: true while it has to wait for them. One batch at a time: when the
+-- fusion computer is through with it and the ME has been counted again, what is still short goes in the next one
+function mods.melts(e, r, now)
+  local s, tag = st(e), e.fused and e.tag .. "#" .. e.fused
+  if e.fused then
+    local open
+    for _, o in ipairs(fusion.state and fusion.state.queue or {}) do if o[8] == tag and o[3] < o[4] then open = open or o end end
+    for _, c in ipairs(fusion.send) do if c.tag == tag then open = open or true end end
+    if open and not next(r.fuse) and not r.bad[1] then return false end      -- there are enough now: no need to wait for the rest
+    if open or not next(r.fuse) and r.bad[1] then
+      s.counted = nil
+      if not fusionUp() then set(e, "the fusion computer went quiet", C.orange); return true end
+      if open == true then set(e, "sent to fusion", C.yellow); return true end
+      if open then
+        if fusion.state.paused then set(e, "fusion is paused", C.orange)
+        else set(e, (open[6] and "fusion: " .. open[5] or "fusing " .. commas(open[3]) .. "/" .. commas(open[4]) .. " " .. open[2]), open[6] and C.orange or C.yellow) end
+        return true
+      end
+    end
+  end
+  if not next(r.fuse) then return false end
+  s.counted = s.counted or now
+  if lastAll <= s.counted then set(e, "counting the ME", C.lightGray); if now - lastAll > 5 then lastAll = -1e9 end; return true end
+  if r.bad[1] then return false end
+  if (e.fused or 0) >= 3 then set(e, "still short after fusing 3 times", C.red); return true end
+  local n = (e.fused or 0) + 1
+  if e.fused then fusionCmd({ what = "cancel", tag = tag }) end
+  e.fused, s.counted = n, nil
+  for full, c in pairs(r.fuse) do
+    fusionCmd({ what = "add", id = fusion.by[full].id, n = math.min(9999, c), tag = e.tag .. "#" .. n })
+    log("fusing " .. c .. " " .. fusion.by[full].label .. " for " .. e.label)
+  end
+  mods.save(); set(e, "sent to fusion", C.yellow)
+  return true
+end
+-- the potions and cores an order is short of come first: true while it has to wait for them
 function mods.waits(e, now)
   local i = e.id and mods.at[e.id]
-  if not i or not mods.brew.id then return false end
+  if not i or not mods.brew.id and not fusion.id then return false end
   if not all then set(e, "looking in the ME", C.lightGray); return true end
   mods.look()
   local r = mods.plan(i, e.n)
-  if not next(r.brew) then return false end
-  if r.bad[1] then
+  if not next(r.brew) and not next(r.fuse) and not e.fused then return false end
+  e.tag = e.tag or ("%.0f"):format(os.epoch("utc")) .. " " .. e.key
+  local melting = mods.melts(e, r, now)
+  if melting then lastAll = math.min(lastAll, now - CFG.listAll + 20) end
+  if r.bad[1] and not melting then
+    if not next(r.brew) and not next(r.fuse) then return false end
     set(e, "short " .. commas(r.bad[r.bad[1]]) .. " " .. mods.called(r.bad[1]), C.red); return true
   end
-  e.tag = e.tag or ("%.0f"):format(os.epoch("utc")) .. " " .. e.key
+  if not next(r.brew) then
+    if not melting then mods.unfuse(e) end
+    return melting
+  end
+  if r.bad[1] then return true end
   e.sent = e.sent or {}
   local what
   for id, n in pairs(r.brew) do
@@ -1453,9 +1523,10 @@ function mods.draw(m, name, w, h, hits, mode)
       local t, col = "have " .. compact(have), C.lime
       if have < need then
         local one = mods.try({ { p[1], need } }, 1)
-        if not mods.can[mods.full(p[1])] and not mods.brews(p[1]) then t, col = "short " .. commas(need - have) .. ", no pattern", C.red
+        local full = mods.full(p[1])
+        if not mods.can[full] and not mods.brews(p[1]) and not mods.fuses(full) then t, col = "short " .. commas(need - have) .. mods.whyNot(full), C.red
         elseif one.bad[1] then t, col = "short " .. commas(need - have), C.red
-        else t, col = (one.brew[p[1]] and "brews " or "ME crafts ") .. commas(need - have), one.unsure and C.yellow or C.lime end
+        else t, col = (one.brew[p[1]] and "brews " or one.fuse[full] and "fuses " or "ME crafts ") .. commas(need - have), one.unsure and C.yellow or C.lime end
       end
       rowBg = i % 2 == 0 and C.brown or nil; band(m, y, w)
       put(m, 2, y, fit(commas(need) .. " x " .. mods.called(p[1]), w - #t - 4)); put(m, w - #t, y, t, col); y = y + 1
@@ -1468,7 +1539,7 @@ function mods.draw(m, name, w, h, hits, mode)
       put(m, 2, y, fit("Brewer: keeps " .. commas(pot[2]) .. (pot[3] ~= "" and ", " .. pot[3] or "") .. (pot[5] > 0 and ", " .. commas(pot[5]) .. " ordered" or ""), w - 2), pot[4] and C.orange or C.lightBlue); y = y + 1
     elseif not it then put(m, 2, y, fit(x[1] == 5 and "No brewer heard and no pattern in the ME." or "No pattern for this one in the ME yet.", w - 2), C.red); y = y + 1 end
     if not r.bad[1] then
-      if it or pot then put(m, 2, y, fit(r.unsure and "Still reading the patterns of the yellow ones." or next(r.brew) and "Ready: the potions are brewed first." or r.steps and "Ready: the ME crafts what is missing." or "Ready: the ME has all it takes.", w - 2), r.unsure and C.yellow or C.lime) end; y = y + 1
+      if it or pot then put(m, 2, y, fit(r.unsure and "Still reading the patterns of the yellow ones." or next(r.brew) and "Ready: the potions are brewed first." or next(r.fuse) and "Ready: the cores are fused first." or r.steps and "Ready: the ME crafts what is missing." or "Ready: the ME has all it takes.", w - 2), r.unsure and C.yellow or C.lime) end; y = y + 1
     else
       local room = math.max(1, h - 6 - y)
       for i = 1, math.min(#r.bad, room) do
