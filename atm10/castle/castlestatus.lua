@@ -3,7 +3,7 @@
 -- everywhere; without one only when they're home. STOP: every turtle freezes where it is. HOME: they fly home and rest. GO: on with the work.
 -- - and +: how many of them work at the same time, the others rest at home. With the file claude.key on it, the computer sends a report every five minutes.
 -- The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
-local V, CH, ORDERS = "2.0", 4471, 4473
+local V, CH, ORDERS = "2.0.1", 4471, 4473
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -61,9 +61,8 @@ do
   local function done(n, r)                                 -- room r of strip n is dug and its walls are closed
     local c = B.claims[n .. ":" .. r]; if c then return c.done end return own(n) > r
   end
-  local function free(h, n, r)                              -- can h get there? Through its own shaft, then through that room of everybody in between
-    for q = 1, r do if not done(h, q) then return false end end
-    for k = math.min(h, n) + 1, math.max(h, n) - 1 do if not done(k, r) then return false end end return true
+  local function free(h, n, r)                              -- can h get there? Down its own shaft, then along the west edge of that room. Where that isn't dug yet it digs its way: the rock has to go anyway
+    for q = 1, r do if not done(h, q) then return false end end return true
   end
   BOARD = {
     load = function(t) if type(t) == "table" and t.claims and t.started then B = t end end,
