@@ -3,7 +3,7 @@
 -- everywhere; without one only when they're home. STOP: every turtle freezes where it is. HOME: they fly home and rest. GO: on with the work.
 -- - and +: how many of them work at the same time, the others rest at home. With the file claude.key on it, the computer sends a report every five minutes.
 -- The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
-local V, CH, ORDERS = "2.1", 4471, 4473
+local V, CH, ORDERS = "2.2", 4471, 4473
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -102,6 +102,10 @@ do
           end end
         if not best then return { answer = "none" }, false end
         B.claims[best .. ":" .. room] = { by = m.n }; return { answer = "help", strip = best, room = room }, true
+      elseif m.ask == "built" and type(m.who) == "table" then                       -- who isn't done building this part yet? Also when I haven't heard of it since I was switched on
+        local miss = {}
+        for _, n in ipairs(m.who) do local p = P[n]; if not p or p.v < 2 or p.stage < m.part * 1000 + 400 or p.stage == m.part * 1000 + 400 and not p.idle then miss[#miss + 1] = n end end
+        return { answer = "built", miss = miss }, false
       end
     end,
     state = function() return B end,

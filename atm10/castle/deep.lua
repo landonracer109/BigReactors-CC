@@ -2,14 +2,14 @@
 --   deep <number>     first start, on my home spot
 --   deep              carry on (startup does this by itself)
 -- Four jobs: digging (the ring round the 3x3), drying, building (floors, ceilings, the tall room), finishing (walls, and the old 3x3 from y 4 up).
--- After each one everybody waits for everybody, then the next one starts by itself.
+-- After each one everybody waits for everybody, then the next one starts by itself. Only the walls start while up to 6 turtles still build: what is near their rows waits.
 -- In the old 3x3 from y 3 up I swap deepslate tiles, stone bricks and glowstone in floors and ceilings, and dig nothing else. Whatever stands
 -- or hangs on a block keeps that block. There I only fly through air, and I never hit anybody.
 -- I stand on a wired modem. On the same modems: the ME Bridge. From it I take blocks and coal, and I hand in what I dig.
--- While digging I carry a trash can, if the ME has one: stone the ME has plenty of goes in there, so I needn't fly home. Ores never do.
+-- I carry a trash can, if the ME has one (while building and finishing too): stone the ME has plenty of goes in there, so I needn't fly home. Ores never do.
 -- Slot 16 holds one furnace: placed, it shows me which way I'm facing. Where I am I know from my fuel: every move costs 1.
 -- Never move me by hand; to start over from home: rm deep.*  is NOT enough (it would take deep.lua too): rm deep.state  then deep <number>
-local V = "1.9"
+local V = "2.0"
 if not KEEPER then
   local args, keep, FROM = { ... }, {}, "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/deep.lua"
   -- stop: every move, dig and placing waits. home: at the next spot I fly home and rest there. Kept on disk, so a restart changes nothing
@@ -168,7 +168,7 @@ function tell(now)
   if not (wired or air) or not now and os.clock() - sentAt < 8 then return end
   sentAt = os.clock()
   local a, b = progress()
-  local m = { union = st.union, found = st.found, castle = V, deep = true, n = st.n, crew = st.crew, stage = st.stage, idle = st.idle, done = a, of = b, x = x, y = y, z = z, fuel = turtle.getFuelLevel(), msg = told, bad = trouble, skipped = st.skipped, room = st.room, strip = st.strip, board = st.board, also = st.also, crash = KEEPER.crash, held = KEEPER.order, dug = st.dug, wets = st.wets }
+  local m = { union = st.union, found = st.found, castle = V, deep = true, n = st.n, crew = st.crew, stage = st.stage, idle = st.idle, done = a, of = b, x = x, y = y, z = z, fuel = turtle.getFuelLevel(), msg = told, bad = trouble, skipped = st.skipped, room = st.room, strip = st.strip, board = st.board, also = st.also, crash = KEEPER.crash, held = KEEPER.order, dug = st.dug, wets = st.wets, late = st.late }
   if tally and sentAt - tallyAt > 45 then tallyAt = sentAt; m.put, m.bag = tally() end
   if air then air.transmit(CHANNEL, CHANNEL, m) end
   if wired and x == HX() and y == HOME_Y and z == HZ then wired.transmit(CHANNEL, CHANNEL, m) end      -- only at home: anywhere else another turtle may be below me
@@ -499,7 +499,7 @@ local function goHome()               -- from anywhere in my own piece
   flyHome(); going = false
 end
 local function toShaft() if away() then if onWay() then flyOut() end enter() end if y > CAP or U() ~= SH or VV() ~= plan.za then if onWay() then flyOut() else toU(SH); toV(plan.za) end end end
----------------------------------------------------------------- the trash can: only while digging. What goes in: stone the ME already has this much of (I look when I'm home)
+---------------------------------------------------------------- the trash can. What goes in: stone the ME already has this much of (I look when I'm home)
 local CAN = "trashcans:item_trash_can"
 local ENOUGH = { cobblestone = 20000, cobbled_deepslate = 90000, dirt = 1000, ["regions_unexplored:peat_dirt"] = 1000, gravel = 3000, andesite = 6000, diorite = 6000, granite = 6000, tuff = 6000, calcite = 2000, smooth_basalt = 500, basalt = 500, ["create:asurine"] = 3000, ["create:crimsite"] = 3000, ["create:limestone"] = 3000, ["create:ochrum"] = 3000, ["create:scorchia"] = 3000, ["create:scoria"] = 3000, ["create:veridium"] = 3000 }
 local drop = { u = turtle.dropUp, d = turtle.dropDown }
@@ -508,12 +508,12 @@ local function pickCan()               -- did I leave it standing when the serve
   for _, s in ipairs({ "d", "u" }) do local there, b = look[s](); if there and b.name == CAN then pick(1); dig[s](); return find(CAN) ~= nil end end
 end
 local function bins()                  -- at home: get one, and see what there's plenty of
-  if not wetJob() then return false end
   dock(); if not find(CAN) then take(CAN, 1) end
   if not find(CAN) then st.trash = nil; return false end
   local ok, all = pcall(bridge.getItems); if not ok or type(all) ~= "table" then return st.trash ~= nil end
   local n = {}; for _, i in pairs(all) do if type(i) == "table" and i.name then n[i.name] = (n[i.name] or 0) + (i.count or i.amount or 0) end end
   st.trash = {}; for k, much in pairs(ENOUGH) do k = k:find(":") and k or "minecraft:" .. k; if (n[k] or 0) >= much then st.trash[k] = true end end
+  if not wetJob() and plan then for _, k in pairs(plan.B) do if not FILL[k] or k:match("dirt") then st.trash[k] = nil end end end
   save(); return true
 end
 local function dump()
@@ -522,7 +522,7 @@ local function dump()
   if not s then return end
   pick(find(CAN)); put[s](); local there, b = look[s]()
   if not there or b.name ~= CAN then pick(1); return end
-  local stay = st.wet and 384 or 128                     -- some filler stays: floors over caves, water
+  local stay = J() == 5 and 0 or J() == 4 and 256 or st.wet and 384 or 128                     -- some filler stays: floors over caves, water
   for i = 1, FURN - 1 do local d = turtle.getItemDetail(i); if d and st.trash[d.name] then
     if FILL[d.name] and stay > 0 then stay = stay - d.count else pick(i); less = d.count; here(); less = 0; drop[s](); here() end end end
   pick(1); pickCan(); here()
@@ -691,7 +691,7 @@ function useStrip()
   else plan = own end
   SH, LOW, WIDE = plan.far - STRIPX, 0, plan.far - STRIPX + 1
 end
-local function askBoard(m)             -- a question to the status computer; nil when it doesn't answer
+function askBoard(m)             -- a question to the status computer; nil when it doesn't answer
   local back, ways, base = CHANNEL + 1, {}, x == HX() and y == HOME_Y and z == HZ
   if air then ways[#ways + 1] = air end if wired and base then ways[#ways + 1] = wired end
   if #ways == 0 then return nil end
@@ -826,7 +826,7 @@ local function carry()                -- what the next jobs need, as much as fit
       local full = false
       for _ = 1, k == "minecraft:cobblestone" and 8 or 1 do
         local h = N[k] or 0
-        if h % 64 == 0 then if slots >= 11 then full = true break end slots = slots + 1 end
+        if h % 64 == 0 then if slots >= (st.trash and 10 or 11) then full = true break end slots = slots + 1 end
         if h == 0 then order[#order + 1] = k end
         N[k] = h + 1
       end
@@ -841,7 +841,7 @@ local function load()
   local digs = 0; for i = st.idx + 1, math.min(#ops, st.idx + 60) do if ops[i][4] == "c" or ops[i][4] == "D" then digs = digs + 1 end end
   local N, order = carry()
   if digs > 40 then N, order = {}, {} end       -- clearing: come empty
-  burn(6000); unload(N)
+  burn(6000); if bins() then N[CAN] = 1 end; unload(N)
   for i = 1, FURN - 2 do                -- put split stacks back together
     local a = turtle.getItemDetail(i)
     for j = i + 1, FURN - 1 do local b = a and turtle.getItemCount(i) < 64 and turtle.getItemDetail(j); if b and b.name == a.name then pick(j); turtle.transferTo(i) end end
@@ -886,6 +886,7 @@ local function part() return "Building room " .. math.max(1, roomOf(ops[st.idx +
 local function building()
   while st.idx < #ops do
     local o = ops[st.idx + 1]; local k = kindOf(o)
+    if free() < 2 and not onWay() then dump() end
     local lack = k and not find(k == "rock" and FILL or k)
     if lack or KEEPER.order == "home" or turtle.getFuelLevel() < lowFuel() or free() < 2 and o[4] ~= "m" or st.fresh then
       if not (x == HX() and z == HZ) then say("Going home for " .. (lack and short(k == "rock" and FILL or k) or "a break")) end
@@ -953,7 +954,7 @@ local function airStep(c)              -- one step through air; false when somet
   local a, b, d = spot(s); local k = key(a, b, d)
   for try = 1, 4 do
     local there, w = look[s]()
-    if there and not w.name:match("^computercraft:turtle") then solidAt[k] = true; return false end
+    if there and not w.name:match("^computercraft:turtle") and w.name ~= CAN then solidAt[k] = true; return false end
     if not there then
       note("M", a, b, d, turtle.getFuelLevel())
       if (s == "f" and turtle.forward or s == "u" and turtle.up or turtle.down)() then x, y, z = a, b, d; here(); tell(); return true end
@@ -1003,10 +1004,19 @@ function finishing()
   if st.redo and ops[st.idx + 1] and ops[st.idx + 1][4] == "s" and (st.idx == 0 or ops[st.idx][4] ~= "s") then st.again, st.redo = st.redo .. " " .. (st.again or ""), nil; save() end
   while st.idx < #ops do
     local o, second = ops[st.idx + 1], nil
+    if st.late and not st.sure and st.idx + 1 >= lateAt then      -- from here on: near the rows of those who were still building
+      while true do
+        local left = notBuilt(); if left and #left == 0 then break end
+        if KEEPER.order == "home" and not (x == HX() and z == HZ) then goHome() end KEEPER.rest()
+        say(left and "Waiting for turtle " .. table.concat(left, " ") .. " to finish building" or "Waiting for the status computer", true); sleep(10)
+      end
+      st.sure = true; save()
+    end
     if o[4] == "s" and (st.again or ""):match("%d") then      -- before I close my shaft: once more to the spots where somebody was in the way
       second = tonumber(st.again:match("%d+")); o = ops[second]; if not st.round2 then st.round2 = true; solidAt, busyAt = {}, {} end
     end
     local k = kindOf(o)
+    if free() < 2 and not onWay() then dump() end
     local lack = not find(k)
     if lack or KEEPER.order == "home" or turtle.getFuelLevel() < math.max(900, lowFuel()) or free() < 2 or st.fresh then
       if not (x == HX() and z == HZ) then say("Going home for " .. (lack and short(k) or "a break")) end
@@ -1043,17 +1053,40 @@ end
 
 ---------------------------------------------------------------- waiting for the others at home
 end
+function notBuilt()                    -- who of my part isn't done building, says the status computer; nil: no answer
+  local who = {}; for i = 1, st.crew do if crewOf(P(), i) then who[#who + 1] = i end end
+  local r = askBoard({ ask = "built", part = P(), who = who }); return r and r.answer == "built" and type(r.miss) == "table" and r.miss or nil
+end
+function rowsOf(list)                  -- their rows, the row beside them, and the old wall when one of them works on it. As text, for st
+  local z0, own = EDGE[P()][1], {}
+  for k = 1, st.crew do local two = z0 == 22 or z0 == 33 or z0 == 46; own[k] = { z0, two and z0 + 1 or z0 }; z0 = z0 + (two and 2 or 1); if z0 > EDGE[P()][2] then break end end
+  local out, has = {}, {}; local function add(z) if not has[z] then has[z] = true; out[#out + 1] = z end end
+  for _, n in ipairs(list) do local q = own[crewOf(P(), n)]; for z = q[1] - 1, q[2] + 1 do add(z) end
+    if P() == 1 and q[1] < 0 then add(-1); add(0); add(-2) elseif P() == 3 then add(47); add(48); add(49) end end
+  return " " .. table.concat(out, " ") .. " "
+end
+function lateLast(list)                -- my list with those rows behind the others, my shaft at the very end. st.late stays the same for the whole step, so the numbers do too
+  local a, b, c = {}, {}, {}
+  for _, o in ipairs(list) do local z = o[3]; if o[4] == "f" then z = z + DZ[o[6]] end
+    local q = o[4] == "s" and c or st.late:find(" " .. z .. " ", 1, true) and b or a; q[#q + 1] = o end
+  lateAt = #a + 1; for _, q in ipairs({ b, c }) do for _, o in ipairs(q) do a[#a + 1] = o end end
+  return a
+end
 local function waitForAll()           -- everybody of this part finished this step. After the digging and after each part: until the status page says the loaders are in place
   local part, last = P(), P() == 0 or J() == 5
   st.idle = true; if part == 0 then st.idle = nil; st.dug = true end      -- dug, but not "idle": with that the versions before 1.9 would start drying by themselves
   save(); fuelUp(2500); dock(); wired.open(CHANNEL)
-  local seen, notes, also, ready, ahead, asked = { [st.n] = true }, { [st.n] = st.found or "" }, { [st.n] = st.also or "" }, 0, nil, -1e9
+  local late; local seen, notes, also, ready, ahead, asked = { [st.n] = true }, { [st.n] = st.found or "" }, { [st.n] = st.also or "" }, 0, nil, -1e9
   local timer = os.startTimer(0)
   while true do
     local e, a, _, _, m = os.pullEvent()
     if e == "timer" and a == timer then
       local miss = {}; if part == 0 or not last then for i = 1, st.crew do if not seen[i] and (part == 0 or crewOf(part, i)) then miss[#miss + 1] = i end end end
-      if ahead then break end
+      if ahead and J() ~= 4 then break end
+      if J() == 4 and os.clock() - asked > 12 then asked = os.clock() + math.random() * 4
+        local left = notBuilt()
+        if left and #left <= 6 then late = left; break elseif not left and ahead and not ahead.late then break end
+      end
       local go = not last or (KEEPER.part or 0) > part
       if #miss == 0 and go then ready = ready + 1 else ready = 0 end
       if part == 0 and #miss > 0 and not KEEPER.order and (KEEPER.part or 0) == 0 and os.clock() - asked > 10 then asked = os.clock() + math.random() * 4; if helpOut() then st.dug = nil; save(); return end end
@@ -1082,6 +1115,7 @@ local function waitForAll()           -- everybody of this part finished this st
     -- which rooms: found by the check, then packed and dug, then checked again (and where the digging met water)
     if step == 2 then union = (st.union or "") .. union end
   else next = st.stage + 100 end
+  st.late, st.sure = late and #late > 0 and rowsOf(late) or nil, nil
   st.idle, st.stage, st.union, st.found, st.idx, st.fresh, st.try, st.wet, st.damp = nil, next, union, nil, 0, true, 0, false, false
   st.also, st.board, st.asked, st.strip, st.dug = nil, nil, nil, nil, nil
   if last then st.again, st.redo, st.round2, st.holes, st.lit, st.dark = nil, nil, nil, nil, nil, nil; if next % 1000 == 500 then st.idle = true end end
@@ -1120,7 +1154,7 @@ local function lost() stop("I can't tell where I am. Bring me back to my home sp
 local function resume()
   setFloors()
   turtle.detect(); sleep(1.5)       -- a move I was given just before the restart may still happen: let it finish first
-  if wetJob() then pickCan() end
+  pickCan()
   local S, cur = {}, turtle.getFuelLevel()
   for _, n in ipairs({ "deep.old", "deep.log" }) do if fs.exists(n) then jn = 0; local h = fs.open(n, "r"); for line in h.readLine do jn = jn + 1; local t = {}; for w in line:gmatch("%S+") do t[#t + 1] = tonumber(w) or w end; if #t == 12 then t[13] = math.floor(t[7] / 100); t[7] = t[7] % 100; S[#S + 1] = t end end h.close() end end
   -- every spot where I had this much fuel; the newest one, unless what's in me says I was put back in time
@@ -1250,6 +1284,7 @@ if st.wait then                                 -- the castle may still be going
 end
 while true do
   getPlan(); local lists; own, lists = readPlan(); setFloors(); useStrip(); ops = not wetJob() and planFile() == "deep.plan" .. P() and lists(J()) or nil
+  if ops and J() == 5 and st.late then ops = lateLast(ops) end
   if x == HX() and z == HZ and y == HOME_Y then dock(); gear(); if wetJob() and not st.idle and bins() then fuelUp(12000, 12000) elseif turtle.getFuelLevel() < 2500 then fuelUp(2500) end end
   if not st.idle and not st.dug then
     if x == HX() and z == HZ and y == HOME_Y then KEEPER.rest() end
