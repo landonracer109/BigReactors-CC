@@ -27,7 +27,7 @@
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.31"
+local VERSION = "v1.32"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -304,7 +304,7 @@ local function jobEvent(isError, id, what)
               local c = clean(x); local have = inME(c.key); fits = math.min(fits, have / math.max(1, have + c.count)) end end
             trim(e, fits); return true
           end
-          setback(e, it and ("needs " .. compact(it.count) .. " " .. it.label) or "ingredients missing", true)
+          setback(e, it and (mods.exact(it, e) or "needs " .. compact(it.count) .. " " .. it.label) or "ingredients missing", true)
         elseif what == "CPU_TOO_SMALL" then setback(e, "crafting CPU too small", true)
         elseif what:find("CPU") then
           -- busy or too small: the ME gives one answer for both, so a free CPU means too small
@@ -1275,8 +1275,18 @@ function mods.called(id)
   return it and it.label or (id:gsub("^.*:", ""):gsub("_", " "):gsub("(%a)(%a*)", function(a, b) return a:upper() .. b end))
 end
 -- what the ME holds and can craft, by the ids used here; made again after every look at the ME
--- a module that was in armor or a tool keeps data (an energy module its charge): recipes take it all the same, so it counts
-function mods.id(it) return it.pot or it.nbt and not it.name:find("^draconicevolution:item_") and it.key or it.name end
+-- a module that was in armor, or an energy crystal that was placed once, keeps data: recipes take it all the same, so it counts
+function mods.any(name) return name:find("^draconicevolution:item_") or name:find("^draconicevolution:[%w_]+_crystal$") end
+function mods.id(it) return it.pot or it.nbt and not mods.any(it.name) and it.key or it.name end
+function mods.exact(it, e)                   -- the ME misses something it has in another version: the pattern to change
+  local id = mods.id(it)
+  if not mods.any(id) or not all then return end
+  mods.look()                              -- nobody may have opened the Modules page yet
+  if (mods.have[id] or 0) < it.count then return end
+  if e.id and mods.at[e.id] then mods.plan(mods.at[e.id], 1) end      -- has the patterns on the way read, to name the one
+  for full, x in pairs(mods.recipes) do if x.odd and x.odd[id] then return mods.called(full) .. " pattern: turn Substitutions ON" end end
+  return it.label .. ": turn Substitutions ON in its patterns"
+end
 function mods.look()
   if mods.from == can and mods.all == all then return end
   local fus = fusionUp() and fusion.state and tostring(fusion.state.tier) .. " " .. tostring(fusion.state.injectors)
@@ -1285,7 +1295,9 @@ function mods.look()
   mods.from, mods.all, mods.can, mods.have, mods.seen, mods.used = can, all, {}, {}, {}, {}
   for _, l in ipairs({ all or {}, can }) do for _, it in pairs(l) do
     local id = mods.id(it)
-    if l == can then mods.can[id], mods.have[id] = it, math.max(mods.have[id] or 0, it.count)
+    if l == can then
+      if not mods.can[id] or (it.nbt or "") == "" then mods.can[id] = it end      -- the plain one, when there are more
+      mods.have[id] = math.max(mods.have[id] or 0, it.count)
     else
       mods.have[id], mods.seen[id] = (mods.have[id] or 0) + it.count, it
       if it.nbt and it.nbt ~= "" and id == it.name then mods.used[id] = (mods.used[id] or 0) + it.count end
@@ -1298,6 +1310,9 @@ end
 -- One pattern is asked for at a time, only for parts that ran short, and kept on disk for a day: the bridge writes a
 -- warning in the server's log for every ingredient it reads.
 mods.recipes, mods.want = load("stockkeep.recipes"), {}
+for full, x in pairs(mods.recipes) do for _, q in ipairs(x.p or {}) do        -- read by v1.31 or older, which told the versions apart
+  if mods.any(q[1]:match("^(.*)|") or "") then mods.recipes[full] = nil; break end
+end end
 function mods.recipe(full)
   local x = mods.recipes[full]
   local age = x and os.epoch("utc") - (x.at or 0)
@@ -1309,7 +1324,7 @@ function mods.read(full)
   local t = it and ask("getPatterns", { output = { name = it.name, nbtHash = it.nbt or "" } })
   local x = { at = os.epoch("utc") }
   if type(t) == "table" and type(t.inputs) == "table" then
-    local p, n, y = {}, {}, 0
+    local p, n, y, odd = {}, {}, 0, nil
     for _, i in pairs(t.inputs) do
       local a, back = type(i) == "table" and i.primaryInput, type(i) == "table" and i.remaining
       if type(a) == "table" and a.name and a.maxStackSize then          -- fluids are not counted: they are taken as there
@@ -1317,6 +1332,7 @@ function mods.read(full)
         if not (type(back) == "table" and back.name == a.name) then      -- a tool that comes back is not used up
           local id = mods.id(a)
           n[id] = (n[id] or 0) + math.max(1, a.count) * (tonumber(i.multiplier) or 1)
+          if (a.nbt or "") ~= "" and id == a.name then odd = odd or {}; odd[id] = true end
         end
       end
     end
@@ -1325,7 +1341,7 @@ function mods.read(full)
     for _, o in pairs(type(t.outputs) == "table" and t.outputs or { t.primaryOutput }) do
       if type(o) == "table" and o.name then o = clean(o); if mods.id(o) == full then y = y + o.count end end
     end
-    if y > 0 then x.y, x.p = y, p end
+    if y > 0 then x.y, x.p, x.odd = y, p, odd end
   end
   mods.recipes[full] = x
   for _, q in ipairs(x.p or {}) do if mods.can[q[1]] and not mods.at[q[1]] and not mods.recipes[q[1]] then mods.recipe(q[1]) end end
