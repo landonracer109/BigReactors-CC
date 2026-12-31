@@ -3,7 +3,7 @@
 -- everywhere; without one only when they're home. STOP: every turtle freezes where it is. HOME: they fly home and rest. GO: on with the work.
 -- - and +: how many of them work at the same time, the others rest at home. With the file claude.key on it, the computer sends a report every five minutes.
 -- The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
-local V, CH, ORDERS = "2.2", 4471, 4473
+local V, CH, ORDERS = "2.2.1", 4471, 4473
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -645,6 +645,7 @@ while true do
   elseif e == "timer" and a == pulse then
     if newest and wired and stamp() - upAt < 43200 then wired.transmit(CH, CH, { castle = V, update = newest }) end beat = beat + 1; if beat % 6 == 0 then order() end pulse = os.startTimer(0.5)
   elseif (e == "http_success" or e == "http_failure") and REP.busy and tostring(a):find("^https://api%.github%.com/") then local ok, err = pcall(answered, e == "http_success", e == "http_failure" and b or nil, e == "http_success" and b or e == "http_failure" and c or nil); if not ok then REP.busy = nil; REP.note = "Report not sent: " .. tostring(err) end
+  elseif e == "monitor_touch" and mon and a ~= peripheral.getName(mon) then      -- a monitor on several modems sends every tap once for each of them: only the first one counts
   elseif e == "monitor_touch" or e == "mouse_click" then
     for _, q in ipairs(touch) do if b >= q[1] and b <= q[2] and c >= q[3] and c <= q[4] then
       if q[5] == "picture" then showMap = not showMap
