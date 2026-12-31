@@ -9,7 +9,7 @@
 -- I carry a trash can, if the ME has one (while building and finishing too): stone the ME has plenty of goes in there, so I needn't fly home. Ores never do.
 -- Slot 16 holds one furnace: placed, it shows me which way I'm facing. Where I am I know from my fuel: every move costs 1.
 -- Never move me by hand; to start over from home: rm deep.*  is NOT enough (it would take deep.lua too): rm deep.state  then deep <number>
-local V = "2.0"
+local V = "2.1"
 if not KEEPER then
   local args, keep, FROM = { ... }, {}, "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/deep.lua"
   -- stop: every move, dig and placing waits. home: at the next spot I fly home and rest there. Kept on disk, so a restart changes nothing
@@ -522,8 +522,10 @@ local function dump()
   if not s then return end
   pick(find(CAN)); put[s](); local there, b = look[s]()
   if not there or b.name ~= CAN then pick(1); return end
-  local stay = J() == 5 and 0 or J() == 4 and 256 or st.wet and 384 or 128                     -- some filler stays: floors over caves, water
-  for i = 1, FURN - 1 do local d = turtle.getItemDetail(i); if d and st.trash[d.name] then
+  local stay = J() == 5 and 0 or J() == 4 and 64 or st.wet and 384 or 128                     -- some filler stays: floors over caves, water
+  local mine = { [CAN] = true, ["minecraft:furnace"] = true, ["minecraft:coal_block"] = true, ["minecraft:diamond_pickaxe"] = true }; for _, k in pairs(plan.B) do mine[k] = true end
+  local function junk(k) return not wetJob() and not mine[k] and not COAL[k] and not k:find("^computercraft:") end      -- building: all but my own blocks, fuel and tools; ores too
+  for i = 1, FURN - 1 do local d = turtle.getItemDetail(i); if d and (st.trash[d.name] or junk(d.name)) then
     if FILL[d.name] and stay > 0 then stay = stay - d.count else pick(i); less = d.count; here(); less = 0; drop[s](); here() end end end
   pick(1); pickCan(); here()
 end
@@ -839,9 +841,9 @@ local function load()
   KEEPER.rest()
   askUpdate()
   local digs = 0; for i = st.idx + 1, math.min(#ops, st.idx + 60) do if ops[i][4] == "c" or ops[i][4] == "D" then digs = digs + 1 end end
-  local N, order = carry()
-  if digs > 40 then N, order = {}, {} end       -- clearing: come empty
-  burn(6000); if bins() then N[CAN] = 1 end; unload(N)
+  burn(6000); local can = bins(); local N, order = carry()
+  if digs > 40 and not can then N, order = {}, {} end       -- clearing without a trash can: come empty
+  if can then N[CAN] = 1 end; unload(N)
   for i = 1, FURN - 2 do                -- put split stacks back together
     local a = turtle.getItemDetail(i)
     for j = i + 1, FURN - 1 do local b = a and turtle.getItemCount(i) < 64 and turtle.getItemDetail(j); if b and b.name == a.name then pick(j); turtle.transferTo(i) end end
@@ -851,7 +853,7 @@ local function load()
   local function real(k) return k == "minecraft:cobblestone" and FILL or k end
   for _, k in ipairs(order) do take(real(k), N[k]) end
   if first then need(real(first), N[first], math.min(N[first], 16)) end
-  if N["minecraft:cobblestone"] then N["minecraft:cobbled_deepslate"] = 640 end
+  if N["minecraft:cobblestone"] then N["minecraft:cobbled_deepslate"] = 0 end
   unload(N); tallyAt = -1e9; tell(true)
 end
 local function same(want, name) if want == "rock" then return ROCK[name] end return want == name end
