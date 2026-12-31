@@ -9,7 +9,7 @@
 -- I carry a trash can, if the ME has one (while building and finishing too): stone the ME has plenty of goes in there, so I needn't fly home. Ores never do.
 -- Slot 16 holds one furnace: placed, it shows me which way I'm facing. Where I am I know from my fuel: every move costs 1.
 -- Never move me by hand; to start over from home: rm deep.*  is NOT enough (it would take deep.lua too): rm deep.state  then deep <number>
-local V = "2.1"
+local V = "2.2"
 if not KEEPER then
   local args, keep, FROM = { ... }, {}, "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/deep.lua"
   -- stop: every move, dig and placing waits. home: at the next spot I fly home and rest there. Kept on disk, so a restart changes nothing
@@ -107,7 +107,7 @@ function P() return st and math.floor(st.stage / 1000) or 0 end         -- 0 whi
 EDGE = { { -16, 15 }, { 16, 47 }, { 48, 63 } }              -- the rows of each part
 function crewOf(p, n)                                       -- which strip of that part turtle n has, nil: none. The same as in plan.js and on the status page
   if p == 2 then return n <= 16 and n or n >= 33 and n <= 45 and n - 16 or nil end
-  return n <= (p == 1 and 32 or p == 3 and 16 or 0) and n or nil
+  return n <= (p == 1 and 32 or p == 3 and 48 or 0) and n or nil
 end
 function planFile() return P() > 0 and crewOf(P(), st.n) and "deep.plan" .. P() or "deep.plan" end
 function wetJob() return J() == 2 or J() == 3 end
@@ -224,7 +224,9 @@ local function fill(s)                -- one filler block on that side
   pick(i); local ok = put[s](); pick(1); return ok
 end
 -- digs that side empty; false and why when I can't. While digging the rooms, water and lava sources are plugged and dug away.
+waited = 0
 local function clear(s)
+  if P() == 3 and not look[s]() then waited = 0 end
   local plugs = 0
   for _ = 1, 60 do
     local there, b = look[s]()
@@ -237,6 +239,7 @@ local function clear(s)
       if wetJob() then wetHere() end; plugs = plugs + 1
       if plugs > 2 or not fill(s) then return true end      -- it keeps coming back: the layer gets packed later
     elseif b.name == "minecraft:bubble_column" then if not wetJob() then return true end wetHere(); if not fill(s) then return true end
+    elseif b.name == "trashcans:item_trash_can" and P() == 3 and waited < 60 then waited = waited + 1; return false, "another turtle", true      -- the can of somebody who shares my shaft
     elseif b.name:match("^computercraft:turtle") then return false, "another turtle", true
     elseif not mine(b.name) then return false, b.name
     else
@@ -265,7 +268,7 @@ local function step(s)                -- one block f, u or d; false: something s
       local i = find(COAL); if i then pick(i); turtle.refuel(); pick(1); here(); note("M", nx, ny, nz, turtle.getFuelLevel()) else say("Out of fuel: put coal in me.", true); sleep(5) end
     else
       local can, what, crew = clear(s)
-      if crew then sleep(0.4)
+      if crew then if polite and tries > 3 then return nil end sleep(0.4)
       elseif not can and stays(what, nx, ny, nz) then if was then say(was) end return false
       elseif not can then was = was or told; say(what .. " is in my way, " .. SIDE[s] .. ". I'm " .. at() .. ". Take it away and I carry on.", true); sleep(3)
       else hit[s]() end
@@ -278,7 +281,12 @@ local function step(s)                -- one block f, u or d; false: something s
 end
 local function toX(tx) while x ~= tx do face(tx < x and 0 or 2); if not step("f") and not round(tx, y, z) and soft then return end end end
 local function toZ(tz) while z ~= tz do face(tz < z and 1 or 3); if not step("f") and not round(x, y, tz) and soft then return end end end
-local function toY(ty) while y ~= ty do if not step(ty > y and "u" or "d") and not round(x, ty, z) and soft then return end end end
+local function toY(ty)
+  if P() == 3 and x == STRIPX and own and z == own.za and ty > y then
+    while y < ty do polite = true; local ok = step("u"); if ok == nil then aside() elseif not ok and not round(x, ty, z) and soft then polite = false; return end polite = false end
+    return
+  end
+  while y ~= ty do if not step(ty > y and "u" or "d") and not round(x, ty, z) and soft then return end end end
 
 ---------------------------------------------------------------- underground my piece is 16 deep: u counts away from the old rooms, v along them
 local function U() return plan.far - x end
@@ -402,6 +410,7 @@ local function box()
   if not plan or J() < 2 or J() > 4 or y > CAP then return end
   local r, edge = roomOf(y), st.phase == "pack" and P() == 0
   if wetJob() and FLOORS[st.room] and y >= FLOORS[st.room] and y <= roomTop(st.room) then r = st.room end      -- also right on the line between the parts of the tall room
+  if J() == 4 and plan.lo then return plan.lo, plan.hi, FLOORS[r] + (OPEN[FLOORS[r]] and 0 or 1), roomTop(r) end
   return plan.za - (edge and plan.first and 1 or 0), plan.za + plan.rows - 1 + (edge and plan.last and 1 or 0), FLOORS[r] + (OPEN[FLOORS[r]] and 0 or 1), roomTop(r) - (r == 1 and plan.za == HZ and 1 or 0)
 end
 local function inside(a, b, c, za, zb, lo, hi)
@@ -516,6 +525,8 @@ local function bins()                  -- at home: get one, and see what there's
   if not wetJob() and plan then for _, k in pairs(plan.B) do if not FILL[k] or k:match("dirt") then st.trash[k] = nil end end end
   save(); return true
 end
+local carry
+function binThere(s) local there, b = look[s](); return there and b.name == CAN end      -- never throw anything on the ground
 local function dump()
   if not st.trash or not pickCan() then return end
   local s; for _, q in ipairs({ "d", "u" }) do if not s and not look[q]() and not noPut(spot(q)) then s = q end end
@@ -526,7 +537,11 @@ local function dump()
   local mine = { [CAN] = true, ["minecraft:furnace"] = true, ["minecraft:coal_block"] = true, ["minecraft:diamond_pickaxe"] = true }; for _, k in pairs(plan.B) do mine[k] = true end
   local function junk(k) return not wetJob() and not mine[k] and not COAL[k] and not k:find("^computercraft:") end      -- building: all but my own blocks, fuel and tools; ores too
   for i = 1, FURN - 1 do local d = turtle.getItemDetail(i); if d and (st.trash[d.name] or junk(d.name)) then
-    if FILL[d.name] and stay > 0 then stay = stay - d.count else pick(i); less = d.count; here(); less = 0; drop[s](); here() end end end
+    if FILL[d.name] and stay > 0 and (wetJob() or d.name == "minecraft:cobblestone") then stay = stay - d.count else pick(i); if not binThere(s) then pick(1); return end less = d.count; here(); less = 0; drop[s](); here() end end end
+  if free() < 2 and not wetJob() then local N, sum, L = carry(), {}, {}       -- fullest stacks first: what's over is the odd one
+    for i = 1, FURN - 1 do local d = turtle.getItemDetail(i); if d and mine[d.name] and d.name ~= CAN and not d.name:match("coal") and not d.name:match("furnace") and not d.name:match("pickaxe") then L[#L + 1] = { i, d.name, d.count } end end
+    table.sort(L, function(p, q) return p[3] > q[3] end)
+    for _, q in ipairs(L) do local k = q[2]; if (sum[k] or 0) >= (N[k] or 0) then pick(q[1]); if not binThere(s) then pick(1); return end less = q[3]; here(); less = 0; drop[s](); here() else sum[k] = (sum[k] or 0) + q[3] end end end
   pick(1); pickCan(); here()
 end
 ---------------------------------------------------------------- the UPDATE button of the status screen: only at home, only over the wire. The new program goes on where the old one was
@@ -796,7 +811,7 @@ end
 local function drying()
   local what, rooms, k0, k1, from = (st.stage % 1000 - 300) % 3, {}, 0, 0, st.union
   if P() == 0 then k0, k1 = st.n, st.n elseif st.stage % 1000 == 300 then from = st.wets; k0, k1 = oldStrip(plan.za), oldStrip(plan.za + plan.rows - 1) else k0 = crewOf(P(), st.n); k1 = k0 end
-  for n, l in (from or ""):gmatch("(%d+):([%d ]*)") do n = tonumber(n); if P() > 0 and from ~= st.wets then n = crewOf(P(), n) or -9 end; if n >= k0 - 1 and n <= k1 + 1 then for q in l:gmatch("%d+") do rooms[tonumber(q)] = true end end end
+  for n, l in (from or ""):gmatch("(%d+):([%d ]*)") do n = tonumber(n); if P() > 0 and from ~= st.wets then n = crewOf(P(), n) or -9 end; if P() == 3 and st.n > 16 then n = -9 end; if n >= k0 - 1 and n <= k1 + 1 then for q in l:gmatch("%d+") do rooms[tonumber(q)] = true end end end
   for q = math.max(1, st.room), #FLOORS do if rooms[q] then
     if st.room ~= q then nextUp(what == 1 and "pack" or "dig", 1, q) end
     local P = passes(q)
@@ -815,7 +830,7 @@ end
 ---------------------------------------------------------------- jobs 4 and 5: my list of { x, y, z, what, block, facing }
 -- what: d, u, f = the block below, above, in front; c = clear above and below; m = just go there
 local function kindOf(o) if not o[5] then return nil end return plan.B[o[5]] end
-local function carry()                -- what the next jobs need, as much as fits
+function carry()                -- what the next jobs need, as much as fits
   local N, order, slots = {}, {}, 0
   local list = {}; if J() == 5 and ops[st.idx + 1][4] == "s" then for i in (st.again or ""):gmatch("%d+") do list[#list + 1] = tonumber(i) end end   -- the second tries come first
   local extra = #list
@@ -828,7 +843,7 @@ local function carry()                -- what the next jobs need, as much as fit
       local full = false
       for _ = 1, k == "minecraft:cobblestone" and 8 or 1 do
         local h = N[k] or 0
-        if h % 64 == 0 then if slots >= (st.trash and 10 or 11) then full = true break end slots = slots + 1 end
+        if h % 64 == 0 then if slots >= (st.trash and 11 or 11) then full = true break end slots = slots + 1 end
         if h == 0 then order[#order + 1] = k end
         N[k] = h + 1
       end
@@ -884,13 +899,22 @@ local function goTo(o)
   if tz ~= z and tz == plan.wall then soft = true; local r = roomOf(ty); toY(math.max(FLOORS[r] + 1, math.min(ty, r == #FLOORS and -8 or roomTop(r) - 2))); toX(tx); toZ(tz); toY(ty); local ok = round(tx, ty, tz); soft = false; return ok end
   soft = true; toY(ty); if math.abs(tz - z) == 1 then toZ(tz) end toX(tx); toZ(tz); local ok = round(tx, ty, tz); soft = false; return ok
 end
+function aside()                 -- somebody comes down my shaft: out of it, let them pass, back in
+  if y <= CAP then local r = roomOf(y); local low = FLOORS[r] + 1; if y < low or y > (r == #FLOORS and -8 or roomTop(r) - 2) then if y > low or r < #FLOORS then step("d") end sleep(math.random()); return end end      -- between two floors: down into the room first
+  if y > CAP then face(z <= 49 and 3 or z >= 62 and 1 or math.random(2) == 1 and 1 or 3) else face(2) end
+  if turtle.detect() then sleep(math.random()); return end
+  local z0 = z; if not step("f") then return end
+  sleep(1.5 + math.random() * 2); polite = false
+  if y > CAP then face(z < z0 and 3 or 1) else face(0) end
+  step("f")
+end
 local function part() return "Building room " .. math.max(1, roomOf(ops[st.idx + 1][2])) end
 local function building()
   while st.idx < #ops do
     local o = ops[st.idx + 1]; local k = kindOf(o)
     if free() < 2 and not onWay() then dump() end
     local lack = k and not find(k == "rock" and FILL or k)
-    if lack or KEEPER.order == "home" or turtle.getFuelLevel() < lowFuel() or free() < 2 and o[4] ~= "m" or st.fresh then
+    if lack or KEEPER.order == "home" or turtle.getFuelLevel() < lowFuel() or free() < (st.trash and 1 or 2) and o[4] ~= "m" or st.fresh then
       if not (x == HX() and z == HZ) then say("Going home for " .. (lack and short(k == "rock" and FILL or k) or "a break")) end
       goHome(); load(); st.fresh = nil; save()
     end
@@ -971,6 +995,7 @@ local function through(tx, ty, tz, most)   -- fly there; false when there's no w
     local p = way(tx, ty, tz)
     if not p then blind = blind + 1; if blind > (most and 3 or 1e9) or solidAt[key(tx, ty, tz)] then return false end
       if blind % 20 == 0 then say("I can't find a way out. I'm " .. at() .. ". Is something new in the way? I keep trying.", true); solidAt = {} end
+      if P() == 3 and x == STRIPX + 1 and z == plan.za and y <= CAP then face(2); if not turtle.detect() then step("f") end end      -- I'm in the doorway of our shaft: back up, so whoever is in there can get out
       sleep(2 + math.random() * 2) end
     for i = 1, p and #p or 0 do
       steps = steps + 1
@@ -1017,10 +1042,11 @@ function finishing()
     if o[4] == "s" and (st.again or ""):match("%d") then      -- before I close my shaft: once more to the spots where somebody was in the way
       second = tonumber(st.again:match("%d+")); o = ops[second]; if not st.round2 then st.round2 = true; solidAt, busyAt = {}, {} end
     end
+    if o[4] == "s" and not o[5] then break end
     local k = kindOf(o)
     if free() < 2 and not onWay() then dump() end
     local lack = not find(k)
-    if lack or KEEPER.order == "home" or turtle.getFuelLevel() < math.max(900, lowFuel()) or free() < 2 or st.fresh then
+    if lack or KEEPER.order == "home" or turtle.getFuelLevel() < math.max(900, lowFuel()) or free() < (st.trash and 1 or 2) or st.fresh then
       if not (x == HX() and z == HZ) then say("Going home for " .. (lack and short(k) or "a break")) end
       goHome(); load(); st.fresh = nil; save()
     end
@@ -1031,6 +1057,13 @@ function finishing()
     if y > CAP then flyOut() end
     local ok, why = true, nil
     if o[4] == "s" then
+      while P() == 3 do                -- not while the other two of my shaft are still down here
+        local r = askBoard({ ask = "home", part = 3, who = { st.n + 16, st.n + 32 } }); if r and r.answer == "home" and #r.miss == 0 then break end
+        if KEEPER.order == "home" and not (x == HX() and z == HZ) then goHome() end KEEPER.rest()
+        say(r and "Waiting for turtle " .. table.concat(r.miss or {}, " ") .. " to leave my shaft" or "Waiting for the status computer", true)
+        if y <= CAP and x ~= -20 then through(-20, bounds(y) + 4, plan.za, 200) end      -- in the open, not on a spot where somebody still has to stand
+        sleep(8)
+      end
       toMine(); toY(ty)
       ok, why = ensure("d", k)
     else
@@ -1038,6 +1071,7 @@ function finishing()
       if y > hi or y < lo then toMine(); toY(ty) end
       local z3 = tx >= 0 and tx < 48 and tz >= 0 and tz < 48 and FLOORS[r] > 3
       ok = through(tx, ty, tz, second and 6000 or z3 and 400 or 900)
+      for _ = 1, second and 6 or 0 do if ok then break end sleep(10); solidAt, busyAt = {}, {}; ok = through(tx, ty, tz, 6000) end      -- the last try: wait for whoever stands there
       if not ok then why = "no way there"
       elseif o[4] == "f" then face(o[6]); ok, why = ensure("f", k)
       else ok, why = swap(o[4], k) end
@@ -1061,7 +1095,8 @@ function notBuilt()                    -- who of my part isn't done building, sa
 end
 function rowsOf(list)                  -- their rows, the row beside them, and the old wall when one of them works on it. As text, for st
   local z0, own = EDGE[P()][1], {}
-  for k = 1, st.crew do local two = z0 == 22 or z0 == 33 or z0 == 46; own[k] = { z0, two and z0 + 1 or z0 }; z0 = z0 + (two and 2 or 1); if z0 > EDGE[P()][2] then break end end
+  if plan.all then for k = 1, st.crew do own[k] = { plan.all[9 + 2 * k], plan.all[10 + 2 * k] } end
+  else for k = 1, st.crew do local two = z0 == 22 or z0 == 33 or z0 == 46; own[k] = { z0, two and z0 + 1 or z0 }; z0 = z0 + (two and 2 or 1); if z0 > EDGE[P()][2] then break end end end
   local out, has = {}, {}; local function add(z) if not has[z] then has[z] = true; out[#out + 1] = z end end
   for _, n in ipairs(list) do local q = own[crewOf(P(), n)]; for z = q[1] - 1, q[2] + 1 do add(z) end
     if P() == 1 and q[1] < 0 then add(-1); add(0); add(-2) elseif P() == 3 then add(47); add(48); add(49) end end
@@ -1087,7 +1122,7 @@ local function waitForAll()           -- everybody of this part finished this st
       if ahead and J() ~= 4 then break end
       if J() == 4 and os.clock() - asked > 12 then asked = os.clock() + math.random() * 4
         local left = notBuilt()
-        if left and #left <= 6 then late = left; break elseif not left and ahead and not ahead.late then break end
+        if left and #left <= 16 then late = left; break elseif not left and ahead and not ahead.late then break end
       end
       local go = not last or (KEEPER.part or 0) > part
       if #miss == 0 and go then ready = ready + 1 else ready = 0 end
@@ -1110,7 +1145,7 @@ local function waitForAll()           -- everybody of this part finished this st
   if last then
     if part == 0 then st.wets = ahead and ahead.wets or union end
     part = math.max(part + 1, math.min(3, KEEPER.part or 0)); union = ""; next = part * 1000 + (KEEPER.dry and 400 or 300)
-    if not crewOf(part, st.n) then next = part * 1000 + 500 end
+    if not crewOf(part, st.n) then next = part * 1000 + 500 end; if part == 3 then st.w3 = true end
   elseif ahead then next, union = ahead.stage, ahead.union or ""
   elseif J() == 3 then local step = (st.stage % 1000 - 300) % 3
     if step == 0 then next = (union == "" or st.stage % 1000 >= 390) and part * 1000 + 400 or st.stage + 1 else next = st.stage + 1; if step == 1 then union = st.union end end
@@ -1200,7 +1235,7 @@ local function readPlan(name)
   local c, s, b = words(), words(), words()
   if c[1] ~= "crew" or s[1] ~= "strip" or b[1] ~= "blocks" then h.close(); return nil end
   table.remove(b, 1)
-  local p = { crew = c[2], za = s[2], rows = s[3], far = s[4], first = s[5] == 1, last = s[6] == 1, wall = s[7], near = s[8], B = b }
+  local p = { crew = c[2], za = s[2], rows = s[3], far = s[4], first = s[5] == 1, last = s[6] == 1, wall = s[7], near = s[8], B = b, lo = s[9], hi = s[10], all = s[11] and s }
   return p, function(stage)           -- the list for that job (only one in memory)
     for _, k in ipairs({ 4, 5 }) do
       local n = words()[2]; local L = k == stage and {} or nil
@@ -1237,6 +1272,7 @@ local a = { ... }
 if fs.exists("deep.state") or fs.exists("deep.new") then
   local h = fs.open(fs.exists("deep.state") and "deep.state" or "deep.new", "r"); st = textutils.unserialize(h.readAll()); h.close()
 end
+if st and st.n > 16 and st.stage == 3500 and not st.w3 then st.done = nil end
 if a[1] and st and not st.done and tonumber(a[1]) == st.n and not a[2] then a = {} end      -- that was me already: carry on
 if a[1] and st and not st.done then stop("I'm still busy. To carry on: deep   To start over from my home spot: rm deep.state  then deep " .. a[1]) end
 local fresh = a[1]
@@ -1261,6 +1297,9 @@ print("deep " .. V .. ", turtle " .. st.n .. " of " .. st.crew)
 modems()
 getPlan(); own = readPlan(); setFloors(); useStrip(); KEEPER.n = st.n
 if not x then resume(); modems() end
+if st.n > 16 and st.stage == 3500 and not st.w3 then      -- the version before had no work for me in part 3
+  st.stage, st.room, st.pass, st.phase, st.idx, st.try, st.idle, st.done, st.fresh, st.w3 = 3400, 0, 0, "list", 0, 0, nil, nil, true, true; save(); here()
+end
 if st.stage >= 300 and st.stage < 1000 then
   local mine = st.found or ""; for n, l in (st.union or ""):gmatch("(%d+):([%d ]*)") do if tonumber(n) == st.n then mine = mine .. " " .. l .. " " end end
   st.found = mine:match("%d") and mine or nil
@@ -1286,6 +1325,7 @@ if st.wait then                                 -- the castle may still be going
 end
 while true do
   getPlan(); local lists; own, lists = readPlan(); setFloors(); useStrip(); ops = not wetJob() and planFile() == "deep.plan" .. P() and lists(J()) or nil
+  if ops and J() == 5 and P() == 3 and st.n > 16 then ops[#ops + 1] = { STRIPX, 0, plan.za, "s" } end      -- no shaft to close, but the spots where somebody was in the way get their second try too
   if ops and J() == 5 and st.late then ops = lateLast(ops) end
   if x == HX() and z == HZ and y == HOME_Y then dock(); gear(); if wetJob() and not st.idle and bins() then fuelUp(12000, 12000) elseif turtle.getFuelLevel() < 2500 then fuelUp(2500) end end
   if not st.idle and not st.dug then
