@@ -1,11 +1,14 @@
--- Seed Maker 1.10 : pick a Mystical Agriculture seed or augment, pick how many, the computer runs the altar.
+-- Seed Maker 1.11 : pick a Mystical Agriculture seed or augment, pick how many, the computer runs the altar.
 -- Needs: an ME Bridge, an Infusion Altar and its 8 Infusion Pedestals, all on this computer's wired
 -- network, and a redstone block touching the altar (it keeps the altar switched on).
 -- Everything comes out of the ME and the finished seeds go back into the ME.
 -- A better augment (Haste III) is made from the one before it: if the ME has none, that one is made first.
+-- With an Awakening Altar too (4 Awakening Pedestals, 4 Essence Vessels, a redstone block, all on the same
+-- wired network) it makes awakened supremium armor, tools and blocks. It makes the blocks an armor piece
+-- needs by itself; the Cognizant Dust has to be in the ME.
 -- With a wireless modem on it, stockkeep's Seeds page shows and orders everything from far away.
 -- Save it as startup.lua so it starts by itself. A monitor is used too if there is one.
-local VERSION = "1.10"
+local VERSION = "1.11"
 local STATE = "seedmaker.db"
 
 -- every seed in the pack: essence tier, seed, what goes on the other four pedestals
@@ -203,6 +206,28 @@ local AUGMENTS = [[
 5 tilling_aoe_iv tilling_aoe_iii 4 minecraft:diamond_hoe
 5 wither_resistance - 2 minecraft:wither_skeleton_skull 2 minecraft:nether_star
 ]]
+-- what the Awakening Altar makes: essence of each element, what it is made from, what goes on the four pedestals (dust, gems, ingots)
+local AWAKE = [[
+10 mysticalagriculture:supremium_block 4 0 0
+40 mysticalagriculture:supremium_helmet 0 2 2
+40 mysticalagriculture:supremium_chestplate 0 2 2
+40 mysticalagriculture:supremium_leggings 0 2 2
+40 mysticalagriculture:supremium_boots 0 2 2
+40 mysticalagriculture:supremium_sword 0 2 2
+40 mysticalagriculture:supremium_pickaxe 0 2 2
+40 mysticalagriculture:supremium_axe 0 2 2
+40 mysticalagriculture:supremium_shovel 0 2 2
+40 mysticalagriculture:supremium_hoe 0 2 2
+40 mysticalagriculture:supremium_bow 0 2 2
+40 mysticalagriculture:supremium_crossbow 0 2 2
+40 mysticalagriculture:supremium_shears 0 2 2
+40 mysticalagriculture:supremium_fishing_rod 0 2 2
+40 mysticalagriculture:supremium_scythe 0 2 2
+40 mysticalagriculture:supremium_sickle 0 2 2
+40 mysticalagriculture:supremium_watering_can 0 0 4
+40 mysticalagradditions:supremium_paxel 0 2 2
+20 mysticalagriculture:supremium_upgrade 0 0 4
+]]
 local ESSENCE = { "mysticalagriculture:inferium_essence", "mysticalagriculture:prudentium_essence",
   "mysticalagriculture:tertium_essence", "mysticalagriculture:imperium_essence",
   "mysticalagriculture:supremium_essence", "mysticalagradditions:insanium_essence",
@@ -295,6 +320,17 @@ mysticalagriculture:prosperity_seed_base 4 mysticalagriculture:prosperity_shard
 mysticalagriculture:prosperity_seed_base 1 minecraft:wheat_seeds
 mysticalagriculture:soulium_seed_base 1 mysticalagriculture:prosperity_seed_base
 mysticalagriculture:soulium_seed_base 2 mysticalagriculture:soulium_dust
+mysticalagriculture:prosperity_ingot 4 mysticalagriculture:prosperity_shard
+mysticalagriculture:prosperity_ingot 1 #c:ingots/iron
+mysticalagriculture:prosperity_gemstone 4 mysticalagriculture:prosperity_shard
+mysticalagriculture:prosperity_gemstone 1 #c:gems/diamond
+mysticalagriculture:supremium_block 9 mysticalagriculture:supremium_essence
+minecraft:diamond_helmet 5 #c:gems/diamond
+minecraft:diamond_chestplate 8 #c:gems/diamond
+minecraft:diamond_leggings 7 #c:gems/diamond
+minecraft:diamond_boots 4 #c:gems/diamond
+minecraft:diamond_axe 3 #c:gems/diamond
+minecraft:diamond_axe 2 minecraft:stick
 mysticalagriculture:unattuned_augment 6 mysticalagriculture:prosperity_shard
 mysticalagriculture:unattuned_augment 3 #c:ingots/iron
 minecraft:iron_sword 2 #c:ingots/iron
@@ -341,7 +377,7 @@ minecraft:amethyst_shard 20 8 amethyst
 minecraft:copper_ingot 6 8 copper +
 ]]):gmatch("(%S+) (%d+) (%d+) (%S+)( ?%+?)\n") do GROWN[what] = { tonumber(out), tonumber(per), "mysticalagriculture:" .. from .. "_essence", more ~= "" } end
 -- the lists show materials first, then mob drops, then everything else
-local GROUPS = { "Materials", "Mob drops", "Other", "Augments" }
+local GROUPS = { "Materials", "Mob drops", "Other", "Augments", "Awakened" }
 local GROUP = {}
 for id in ("nether_star dragon_egg experience prismarine"):gmatch("%S+") do GROUP[id] = 2 end
 for id in ("air earth fire water dirt stone deepslate ice wood unexplored_wood basalt limestone marble kivi darkstone coral dye honey nature nether end menril sculk"):gmatch("%S+") do GROUP[id] = 3 end
@@ -371,7 +407,7 @@ end
 local ALTARMADE, PLAIN = {}, {}           -- augments the altar makes for the next one; items only taken when they are not enchanted, named or worn
 for t, id, from, mats in AUGMENTS:gmatch("(%d) (%S+) (%S+) ([^\n]+)") do
   local s = { id = id .. "_augment", tier = tonumber(t), label = pretty(id), item = "mysticalagriculture:" .. id .. "_augment", essence = ESSENCE[tonumber(t)],
-              base = from == "-" and BLANK or "mysticalagriculture:" .. from .. "_augment", below = from ~= "-" and from .. "_augment" or nil, group = 4, aug = true, mats = {} }
+              base = from == "-" and BLANK or "mysticalagriculture:" .. from .. "_augment", below = from ~= "-" and from .. "_augment" or nil, group = 4, aug = true, single = true, mats = {} }
   s.full = s.label .. " Augment"
   for n, what in mats:gmatch("(%d) (%S+)") do
     local m = { each = tonumber(n) }
@@ -381,6 +417,33 @@ for t, id, from, mats in AUGMENTS:gmatch("(%d) (%S+) (%S+) ([^\n]+)") do
   CHAIN[s.item] = { { s.base, 1 }, { s.essence, 4 } }
   for _, m in ipairs(s.mats) do table.insert(CHAIN[s.item], { m.tag and "#" .. m.tag or m.mat, m.each }) end
   SEEDS[#SEEDS + 1] = s; BYID[s.id] = s; PLAIN[s.item] = true
+end
+-- the Awakening Altar's things, and how the ME makes what they are made from
+local MA = "mysticalagriculture:"
+local ELEMENTS = { MA .. "air_essence", MA .. "earth_essence", MA .. "water_essence", MA .. "fire_essence" }
+local DUST, GEM, INGOT, AWESS = MA .. "cognizant_dust", MA .. "awakened_supremium_gemstone", MA .. "awakened_supremium_ingot", MA .. "awakened_supremium_essence"
+local BLOCK                               -- the awakened block: 9 awakened essence, and every gem or ingot takes 2
+do
+  local function made(what, ...) CHAIN[what] = { ... } end
+  for each, base, dust, gems, ingots in AWAKE:gmatch("(%d+) (%S+) (%d) (%d) (%d)") do
+    local id = base:gsub("^.*:", "")
+    local s = { id = "awakened_" .. id, tier = 5, label = "Awakened " .. pretty((id:gsub("^supremium_", ""))), item = base:gsub("supremium_", "awakened_supremium_"), base = base,
+                wake = tonumber(each), group = 5, single = true, mats = {} }
+    s.full = pretty(s.id); BLOCK = BLOCK or s
+    for _, m in ipairs({ { DUST, dust }, { GEM, gems }, { INGOT, ingots } }) do
+      if m[2] ~= "0" then s.mats[#s.mats + 1] = { mat = m[1], matName = pretty(m[1]), each = tonumber(m[2]), plain = true } end end
+    SEEDS[#SEEDS + 1] = s; BYID[s.id] = s; PLAIN[base], PLAIN[s.item] = true, true    -- never your enchanted ones
+    local from = "minecraft:" .. ((id:find("bow$") or id:find("shears") or id:find("rod$")) and "" or "diamond_") .. id:gsub("^supremium_", "")
+    if gems == "2" and not id:find("paxel") and not id:find("scythe") and not id:find("sickle") then for _, t in ipairs({ "inferium", "prudentium", "tertium", "imperium", "supremium" }) do
+      local now = MA .. t .. id:sub(10)
+      made(now, { from, 1 }, { MA .. t .. "_gemstone", 2 }, { MA .. t .. "_ingot", 2 }); from = now
+    end end
+  end
+  for _, t in ipairs({ "inferium", "prudentium", "tertium", "imperium", "supremium", "awakened_supremium" }) do
+    for _, k in ipairs({ "gemstone", "ingot" }) do made(MA .. t .. "_" .. k, { MA .. "prosperity_" .. k, 1 }, { MA .. t .. "_essence", 2 }) end end
+  made(AWESS, { BLOCK.item, 1 / 9 })
+  made(BLOCK.item, { BLOCK.base, 1 }, { DUST, 4 }, { ELEMENTS[1], 10 }, { ELEMENTS[2], 10 }, { ELEMENTS[3], 10 }, { ELEMENTS[4], 10 })
+  ALTARMADE[BLOCK.item] = true
 end
 for _, s in ipairs(SEEDS) do if s.below then ALTARMADE[s.base] = true; s.below = BYID[s.below] end end
 table.sort(SEEDS, function(a, b) if a.group ~= b.group then return a.group < b.group end return a.label < b.label end)
@@ -406,6 +469,7 @@ end
 
 ------------------------------------------------------------------------------------------ machines
 local bridge, altar, peds, problem = nil, nil, {}, "Starting"
+local wake = { peds = {}, vessels = {}, all = {}, problem = "No Awakening Altar on the cable" }   -- the Awakening Altar and what stands round it
 local status, statusCol = "Starting", colors.lightGray
 local dirty = true
 local function say(t, c) if t ~= status or c ~= statusCol then status, statusCol, dirty = t, c or colors.lightGray, true end end
@@ -416,14 +480,24 @@ end
 local SIDE = { top = true, bottom = true, left = true, right = true, front = true, back = true }
 local function find()
   bridge, altar, peds = nil, nil, {}
+  wake.altar, wake.peds, wake.vessels, wake.all = nil, {}, {}, {}
+  local wakes = 0
   local altars, seen, touching = 0, {}, false
   for _, n in ipairs(peripheral.getNames()) do if not seen[n] then
     seen[n] = true
     if hasType(n, "me_bridge") then if SIDE[n] then touching = true else bridge = bridge or n end   -- one that only touches me can't reach the pedestals
     elseif hasType(n, ALTAR) then altar = altar or n; altars = altars + 1
-    elseif hasType(n, PEDESTAL) then peds[#peds + 1] = n end
+    elseif hasType(n, PEDESTAL) then peds[#peds + 1] = n
+    elseif hasType(n, MA .. "awakening_altar") then wake.altar = wake.altar or n; wakes = wakes + 1; wake.all[#wake.all + 1] = n
+    elseif hasType(n, MA .. "awakening_pedestal") then wake.peds[#wake.peds + 1] = n; wake.all[#wake.all + 1] = n
+    elseif hasType(n, MA .. "essence_vessel") then wake.vessels[#wake.vessels + 1] = n; wake.all[#wake.all + 1] = n end
   end end
-  table.sort(peds)
+  table.sort(peds); table.sort(wake.peds); table.sort(wake.vessels)
+  if wakes == 0 then wake.problem = "No Awakening Altar on the cable"
+  elseif wakes > 1 then wake.problem = "I see " .. wakes .. " Awakening Altars. Connect just one"
+  elseif #wake.peds ~= 4 then wake.problem = "I see " .. #wake.peds .. " of 4 Awakening Pedestals"
+  elseif #wake.vessels ~= 4 then wake.problem = "I see " .. #wake.vessels .. " of 4 Essence Vessels"
+  else wake.problem = nil end
   if not bridge then problem = touching and "Put a wired modem on the ME Bridge, on this cable" or "I can't find the ME Bridge"
   elseif altars == 0 then problem = "I can't find the Infusion Altar"
   elseif altars > 1 then problem = "I see " .. altars .. " altars. Connect just one"
@@ -466,6 +540,8 @@ local function lookAtME()
   local jobs = { function() l = ask(bridge, "getItems") end }
   if os.clock() - craftAt > 60 then jobs[2] = function() pats = ask(bridge, "getCraftableItems") end end
   for i = 1, #peds + 1 do jobs[#jobs + 1] = function() inside[i] = ask(peds[i] or altar, "list") or {} end end
+  local round = {}                        -- the same for the Awakening Altar: name -> its slots
+  for _, n in ipairs(wake.all) do jobs[#jobs + 1] = function() round[n] = ask(n, "list") or {} end end
   local crafting = {}                     -- crafts running right now: their materials have left the ME already
   for _, a in pairs(asked) do if a.target then
     jobs[#jobs + 1] = function() if ask(bridge, "isCrafting", { name = a.target }) == true then crafting[a.key] = a.n end end end end
@@ -477,7 +553,7 @@ local function lookAtME()
       craftable[it.name] = true; tagsOf(it, function(t) craftable["#" .. t] = true end) end end
     for name in pairs(ALTARMADE) do craftable[name] = true end
   end
-  local s = { n = {}, tag = {}, full = {}, inside = inside, crafting = crafting }
+  local s = { n = {}, tag = {}, full = {}, inside = inside, round = round, crafting = crafting }
   for _, it in pairs(l) do if type(it) == "table" and it.name then
     local c = tonumber(it.count) or 0
     local key = fullKey(it)
@@ -512,7 +588,9 @@ local function label(name) return (name:find("^allthecompressed:") and "Compress
 local function parts(s)
   local st = stock and stock.n or {}
   if s.craft then return { { s.essence, "Inferium Essence", 8, st[s.essence] or 0 }, { "minecraft:wheat_seeds", "Wheat Seeds", 1, st["minecraft:wheat_seeds"] or 0 } } end
-  local l = { { s.essence, label(s.essence), 4, st[s.essence] or 0 } }
+  local l = {}
+  if s.wake then for i, e in ipairs(ELEMENTS) do l[i] = { e, label(e), s.wake, st[e] or 0 } end
+  else l[1] = { s.essence, label(s.essence), 4, st[s.essence] or 0 } end
   for _, m in ipairs(s.mats) do l[#l + 1] = { keyOf(m), m.matName, m.each, (matCount(m)) } end
   l[#l + 1] = { s.base, label(s.base), 1, st[s.base] or 0 }
   return l
@@ -566,8 +644,9 @@ local function leftover()
     if i > #peds and l[2] then for _, s in ipairs(SEEDS) do if s.item == l[2].name then
       for _, p in ipairs(parts(s)) do pool[p[1]] = pool[p[1]] + p[3] end end end end
   end end
+  for _, l in pairs(stock and stock.round or {}) do for _, it in pairs(l) do pool[it.name] = pool[it.name] + it.count end end
   local gone = stock and stock.loaded       -- this one's items have left the ME already
-  for _, o in ipairs(queue) do local s = BYID[o.id]; if s.aug then pool[s.item] = math.max(0, pool[s.item] - o.made) end end
+  for _, o in ipairs(queue) do local s = BYID[o.id]; if s.single then pool[s.item] = math.max(0, pool[s.item] - o.made) end end
   for _, o in ipairs(queue) do
     local s, n = BYID[o.id], o.want - o.made
     if n > 0 and gone == s then n, gone = n - 1, nil
@@ -595,8 +674,8 @@ local function reach(pool, key, name)
   end
   for l, u in pairs(walk(key)) do at[l][2] = u end
   local most = math.huge
-  for _, l in ipairs(list) do most = math.min(most, math.floor(l[3] / l[2])) end
-  for _, l in ipairs(list) do l[3] = math.floor(l[3]) end
+  for _, l in ipairs(list) do most = math.min(most, math.floor(l[3] / l[2] + 1e-6)) end
+  for _, l in ipairs(list) do l[3] = math.floor(l[3] * 1000 + .01) / 1000 end
   return { pool[key], list, most }
 end
 -- "ok" = ready, "craft" = the ME has all it takes, "maybe" = the ME has a pattern but I can't check it,
@@ -606,7 +685,7 @@ local function judge(r, n)
   local worst, maybe
   for _, l in ipairs(r[2]) do
     local miss = n * l[2] - l[3]
-    if miss > 0 then if l[4] then maybe = true elseif not worst then worst = { miss, l[1], l[5] } end end
+    if miss > .01 then if l[4] then maybe = true elseif not worst then worst = { math.ceil(miss - .01), l[1], l[5] } end end
   end
   if worst then return "short", worst end
   return maybe and "maybe" or "craft"
@@ -653,7 +732,8 @@ end
 ------------------------------------------------------------------------------------------ the altar
 local function credit(item)
   local forNext
-  for _, o in ipairs(queue) do if o.sub then forNext = forNext or BYID[o.sub].item == item; o.sub = nil end end
+  local w = PLAIN[item] and item:find("awakened_supremium_", 1, true) ~= nil or item == BLOCK.item    -- each altar has its own
+  for _, o in ipairs(queue) do if o.sub and w == (BYID[o.sub].wake ~= nil) then forNext = forNext or BYID[o.sub].item == item; o.sub = nil end end
   if not forNext then for _, o in ipairs(queue) do
     if BYID[o.id].item == item and o.made < o.want then
       o.made = o.made + 1
@@ -661,7 +741,8 @@ local function credit(item)
       break
     end
   end end
-  if stock then stock.n[item] = (stock.n[item] or 0) + 1; stock.loaded, stock.inside = nil, {} end
+  if w then stockAt = -1e9
+  elseif stock then stock.n[item] = (stock.n[item] or 0) + 1; stock.loaded, stock.inside = nil, {} end
   save(); dirty = true
 end
 local function slots(name)
@@ -669,10 +750,10 @@ local function slots(name)
   return type(l) == "table" and l or nil
 end
 -- takes a finished seed out of the altar. true = altar has nothing finished in it any more
-local function pull(l)
+local function pull(l, from)
   local out = l[2]
   if not out then return true end
-  local n = ask(bridge, "importItem", altar, { name = out.name })
+  local n = ask(bridge, "importItem", from or altar, { name = out.name })
   if (tonumber(n) or 0) < 1 then say("The ME won't take the finished seed. Is it full?", colors.red); return false end
   l[2] = nil
   credit(out.name)
@@ -857,6 +938,106 @@ local function makeOne(o, s)
   dirty = true
 end
 
+-- the Awakening Altar. Nothing is moved until the ME has all of it; the thing itself goes in last, that sets the altar off.
+local function makeWake(o, s)
+  local function note(t, wait, isBad) o.note, o.bad, o.wait = t, isBad ~= false, os.clock() + wait; dirty = true end
+  if wake.problem then find(); if wake.problem then return note(wake.problem, 10) end end
+  local l = slots(wake.altar)
+  if not l then return find() end
+  if l[2] then
+    if not pull(l, wake.altar) then sleep(3) end
+    return
+  end
+  if os.clock() - stockAt > 2 and not lookAtME() then return find() end
+  local top, left = s, o.want - o.made
+  local function out(item) local n = 0; for _, n1 in ipairs(wake.peds) do for _, it in pairs(stock.round[n1] or {}) do if it.name == item then n = n + it.count end end end return n end
+  local function has(item) return (stock.n[item] or 0) + out(item) end
+  if l[1] and l[1].name ~= s.base then
+    if l[1].name ~= BLOCK.base then return note("Take the " .. label(l[1].name) .. " out of the Awakening Altar by hand", 3) end
+    s = BLOCK
+  elseif not l[1] and s ~= BLOCK then     -- enough awakened essence for this one's gems and ingots?
+    local function short(n)
+      local ess = (stock.n[AWESS] or 0) + 9 * free(BLOCK.item) + (stock.crafting[AWESS] or 0)
+      for _, m in ipairs(s.mats) do ess = ess - 2 * math.max(0, m.each * n - has(m.mat) - (stock.crafting[m.mat] or 0)) end
+      return -ess
+    end
+    if short(1) > 0 then
+      sleep(1); lookAtME()                -- the ME may have been in the middle of crafting them: count again
+      if short(1) > 0 then left = math.max(1, math.ceil(short(left) / 9)); s = BLOCK end
+    end
+  end
+  if holding ~= o then o.note, o.bad = s == top and "Collecting what it takes" or "Making an awakened block first", false; dirty = true end
+  -- is all of it there?
+  if not l[1] and (stock.n[s.base] or 0) < 1 then return supply(o, s.base, s == top and left or 1) end
+  local inV, spare = {}, {}
+  for _, v in ipairs(wake.vessels) do
+    local it = (stock.round[v] or {})[1]
+    if not it then spare[#spare + 1] = v
+    else
+      local mine
+      for _, e in ipairs(ELEMENTS) do if it.name == e and not inV[e] then inV[e], mine = { v, it.count }, true end end
+      if not mine then if (tonumber((ask(bridge, "importItem", v, {}))) or 0) < 1 then return note("The ME won't take back what is in a vessel", 5) end; stockAt = -1e9; return end
+    end
+  end
+  for _, e in ipairs(ELEMENTS) do
+    local miss = s.wake - (inV[e] and inV[e][2] or 0)
+    if (stock.n[e] or 0) < miss then return note("Need " .. miss - (stock.n[e] or 0) .. " more " .. label(e), 10) end
+  end
+  for _, m in ipairs(s.mats) do if has(m.mat) < m.each then
+    -- never let the ME take a block you ordered for yourself
+    if m.mat ~= DUST and not stock.crafting[m.mat] and (stock.n[AWESS] or 0) + 9 * free(BLOCK.item) < 2 * (m.each - has(m.mat)) then return note("Counting the ME again", 2, false) end
+    supply(o, m.mat, m.each - out(m.mat), m)
+    if m.mat ~= DUST then sleep(1); stockAt = -1e9 end    -- that craft takes essence out of the ME: the next order counts again
+    return
+  end end
+  local need, empty = {}, {}
+  for _, m in ipairs(s.mats) do need[m.mat] = m.each end
+  for _, p in ipairs(wake.peds) do
+    local it = (stock.round[p] or {})[1]
+    if not it then empty[#empty + 1] = p
+    elseif (need[it.name] or 0) > 0 then need[it.name] = need[it.name] - 1
+    else if (tonumber((ask(bridge, "importItem", p, {}))) or 0) < 1 then return note("The ME won't take back what is on a pedestal", 5) end; stockAt = -1e9; return end
+  end
+  local put = {}
+  for _, e in ipairs(ELEMENTS) do
+    local v = inV[e] or { table.remove(spare), 0 }
+    if v[2] < s.wake then put[#put + 1] = function() ask(bridge, "exportItem", v[1], { name = e, count = s.wake - v[2] }) end end
+  end
+  for what, n in pairs(need) do for _ = 1, n do local p = table.remove(empty)
+    put[#put + 1] = function() ask(bridge, "exportItem", p, { name = what, count = 1 }) end end end
+  if #put > 0 then
+    all(put)
+    if not lookAtME() then return find() end -- did it all arrive?
+    local got, want = {}, {}
+    for _, n in ipairs(wake.all) do if n ~= wake.altar then for _, it in pairs(stock.round[n] or {}) do got[it.name] = (got[it.name] or 0) + it.count end end end
+    for _, e in ipairs(ELEMENTS) do want[e] = s.wake end
+    for _, m in ipairs(s.mats) do want[m.mat] = m.each end
+    for what, n in pairs(want) do if (got[what] or 0) < n then
+      if slots(wake.altar) == nil then return find() end
+      return note("The ME Bridge can't move " .. label(what) .. " here", 3) end end
+  end
+  if not l[1] then
+    for _, q in ipairs(queue) do if q.sub and BYID[q.sub].wake then q.sub = nil end end
+    if s ~= top then o.sub = s.id end
+    save()                                -- so a restart knows what this one is for
+    if (tonumber((ask(bridge, "exportItem", wake.altar, { name = s.base, count = 1, nbtHash = "" }))) or 0) < 1 then o.sub = nil; stockAt = -1e9; return note("The ME Bridge can't move " .. label(s.base) .. " here", 3) end
+  end
+  for _, k in ipairs({ s.base, GEM, INGOT }) do if asked[k] and not asked[k].bad then asked[k].ran = true end end
+  stockAt = -1e9
+  o.note, o.bad = s == top and "Making one now" or "Making an awakened block first", false; dirty = true
+  say("Making " .. s.full, colors.lime)
+  sleep(4.5)
+  local t = os.clock()
+  while os.clock() - t < 8 do
+    l = slots(wake.altar)
+    if not l then return find() end
+    if l[2] then pull(l, wake.altar); return end
+    if not l[1] then return end
+    sleep(0.2)
+  end
+  note("Put a redstone block on the Awakening Altar", 3); say(o.note, colors.red); sleep(2)
+end
+
 local function worker()
   find()
   while true do
@@ -869,7 +1050,7 @@ local function worker()
       local o, waiting
       local held = false
       for _, x in ipairs(queue) do if x == holding and x.made < x.want then held = true end end
-      for _, x in ipairs(queue) do if x.made < x.want and (not held or x == holding) then
+      for _, x in ipairs(queue) do if x.made < x.want and (not held or x == holding or BYID[x.id].wake) then
         waiting = waiting or x
         if not x.wait or os.clock() >= x.wait then o = x; break end
       end end
@@ -877,14 +1058,16 @@ local function worker()
       elseif o then
         o.wait = nil
         local s = BYID[o.id]
-        making = not s.craft and s or nil
-        if s.craft then makeInferium(o, s) else makeOne(o, s) end
+        making = not s.craft and not s.wake and s or nil
+        if s.wake then makeWake(o, s) elseif s.craft then makeInferium(o, s) else makeOne(o, s) end
         sleep(0)
       elseif waiting then say("Waiting: " .. (waiting.note or "materials"), waiting.bad and colors.orange or colors.yellow); sleep(0.5)
       else
         local l = slots(altar)
         if l and l[2] then pull(l) end
-        say("Ready. Pick a seed or augment", colors.lightGray); sleep(0.5)
+        l = wake.altar and slots(wake.altar)
+        if l and l[2] then pull(l, wake.altar) end
+        say("Ready. Pick something to make", colors.lightGray); sleep(0.5)
       end
     end
   end
@@ -1015,7 +1198,7 @@ local function draw(sc)
     x = 3
     for _, d in ipairs({ -16, -4, -1, 1, 4, 16 }) do x = button(x, row, (d > 0 and "+" or "") .. d, colors.white, colors.gray, set(view.n + d)) end
     row = row + 2; x = 3
-    for _, d in ipairs(s.aug and { 1, 2, 3, 4, 8, 16 } or { 6, 8, 14, 16, 28, 64 }) do x = button(x, row, tostring(d), colors.white, view.n == d and colors.green or colors.gray, set(d)) end
+    for _, d in ipairs(s.single and { 1, 2, 3, 4, 8, 16 } or { 6, 8, 14, 16, 28, 64 }) do x = button(x, row, tostring(d), colors.white, view.n == d and colors.green or colors.gray, set(d)) end
     row = row + 2
     x = button(3, row, "Make " .. view.n, colors.black, colors.lime, function() view.add() end)
     button(x + 1, row, "Back", colors.white, colors.gray, function() view.pick = nil end)
@@ -1024,7 +1207,8 @@ local function draw(sc)
     put(2, 3, "Find: ", colors.lightGray); put(8, 3, view.search .. "_", colors.yellow)
     if view.search ~= "" then button(10 + #view.search, 3, "x", colors.white, colors.red, function() view.search = "" end) end
     x = 2
-    for g = 0, #GROUPS do x = button(x, 4, g == 0 and "All" or GROUPS[g], colors.white, view.group == g and colors.green or colors.gray, function() view.group = g; sc.scroll.seeds = 0 end) end
+    local tabs = w >= 62 and GROUPS or { "Mats", "Mobs", "Other", "Augments", "Awakened" }
+    for g = 0, #GROUPS do x = button(x, 4, g == 0 and "All" or tabs[g], colors.white, view.group == g and colors.green or colors.gray, function() view.group = g; sc.scroll.seeds = 0 end) end
     local list, pool, memo = shown(), leftover(), {}
     local rows = h - 6
     local top = math.max(0, math.min(sc.scroll.seeds or 0, #list - rows)); sc.scroll.seeds, sc.rows = top, rows
@@ -1041,7 +1225,7 @@ local function draw(sc)
       put(cw - 12 - #a, y, a, c and c > 0 and colors.lime or colors.gray)
       local b = stock and short(stock.n[s.item] or 0) or "-"
       put(cw - #b, y, b, b == "0" and colors.gray or colors.lightBlue)
-      sc.hit[#sc.hit + 1] = { 1, y, w, y, function() view.pick, view.n, view.typed = s, s.aug and 1 or 14, false; stockAt = -1e9 end }
+      sc.hit[#sc.hit + 1] = { 1, y, w, y, function() view.pick, view.n, view.typed = s, s.single and 1 or 14, false; stockAt = -1e9 end }
     end
     rowBg = nil
     if #list == 0 then put(3, 7, "No seed matches that", colors.lightGray) end
@@ -1103,11 +1287,11 @@ local sentStock, sentText, sentAt = nil, nil, -1e9
 local function openModems()
   for _, n in ipairs(peripheral.getNames()) do if hasType(n, "modem") and not rednet.isOpen(n) then rednet.open(n) end end
 end
-local function catalogue(aug)               -- only a stockkeep that knows augments gets them (they are the last ones on the list)
+local function catalogue(aug, wakes)        -- only a stockkeep that knows augments and awakened things gets them (they are the last ones on the list)
   local l = {}
-  for i, s in ipairs(SEEDS) do if aug or not s.aug then l[i] = { s.id, s.label, s.tier, s.craft and "Inferium Essence" or label(s.essence),
+  for i, s in ipairs(SEEDS) do if s.wake and wakes or not s.wake and (aug or not s.aug) then l[i] = { s.id, s.label, s.tier, s.craft and "Inferium Essence" or label(s.essence or ELEMENTS[1]),
     s.craft and "Wheat Seeds" or s.matName, not s.craft and label(s.base) or false, s.group }
-    if s.aug then local e = {}; for k, p in ipairs(parts(s)) do e[k] = { p[2], p[3] } end; e[#e][3] = s.below ~= nil; l[i][8] = e end end end
+    if s.single then local e = {}; for k, p in ipairs(parts(s)) do e[k] = { p[2], p[3] } end; e[#e][3] = s.below ~= nil; l[i][8] = e end end end
   local wired = {}
   for _, n in ipairs(peripheral.getNames()) do wired[#wired + 1] = n .. " = " .. table.concat({ peripheral.getType(n) }, ", ") end
   rednet.send(link, { type = "list", seeds = l, wired = wired, problem = problem }, PROTO)
@@ -1131,7 +1315,7 @@ end
 local function news()
   local q = {}
   for i, o in ipairs(queue) do
-    q[i] = { o.uid, BYID[o.id].label, o.made, o.want, o.made >= o.want and "Done, in your ME" or o.note or "Waiting its turn", o.bad and o.made < o.want or false, BYID[o.id].tier, BYID[o.id].aug }
+    q[i] = { o.uid, BYID[o.id].label, o.made, o.want, o.made >= o.want and "Done, in your ME" or o.note or "Waiting its turn", o.bad and o.made < o.want or false, BYID[o.id].tier, BYID[o.id].wake and "wake" or BYID[o.id].aug }
   end
   return { type = "state", queue = q, status = status, bad = statusCol == colors.red, paused = paused, ack = ack, version = VERSION, oops = updateNote }
 end
@@ -1149,7 +1333,7 @@ local function heard(from, m)
   if type(m) ~= "table" then return end
   if m.type == "hello" then
     if not link then link = from; ack = 0; save(); dirty = true end
-    if link == from then catalogue(m.aug == true); tell(true) end
+    if link == from then catalogue(m.aug == true, m.wake == true); tell(true) end
   elseif m.type == "cmd" and from == link and type(m.seq) == "number" then
     if m.seq > ack then
       ack = m.seq
@@ -1209,13 +1393,14 @@ local function ui()
       if e[2] == keys.backspace then
         if view.pick then view.n, view.typed = math.floor(view.n / 10), true else view.search = view.search:sub(1, -2) end; dirty = true
       elseif e[2] == keys.enter then
-        if view.pick then view.add() else local l = shown(); if view.page == "seeds" and l[1] and view.search ~= "" then view.pick, view.n, view.typed = l[1], l[1].aug and 1 or 14, false end end; dirty = true
+        if view.pick then view.add() else local l = shown(); if view.page == "seeds" and l[1] and view.search ~= "" then view.pick, view.n, view.typed = l[1], l[1].single and 1 or 14, false end end; dirty = true
       end
     elseif e[1] == "term_resize" or e[1] == "monitor_resize" then screenList()
     elseif e[1] == "peripheral" or e[1] == "peripheral_detach" then
       if e[1] == "peripheral" and hasType(e[2], "monitor") or e[1] == "peripheral_detach" then screenList() end
       if not problem and e[1] == "peripheral_detach" then
-        if e[2] == bridge or e[2] == altar then find() else for _, p in ipairs(peds) do if p == e[2] then find() break end end end
+        if e[2] == bridge or e[2] == altar then find() else for _, p in ipairs(peds) do if p == e[2] then find() break end end
+          for _, p in ipairs(wake.all) do if p == e[2] then find() break end end end
       end
     end
   end

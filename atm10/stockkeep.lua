@@ -27,7 +27,7 @@
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.32"
+local VERSION = "v1.33"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -623,7 +623,7 @@ end
 local PROTO = "seedmaker"
 local TIER = { C.yellow, C.lime, C.orange, C.lightBlue, C.red, C.purple, C.cyan }
 local seeds = { heardAt = -1e9, send = {}, pick = {}, amount = {}, group = {} }   -- list, n, state come from the altar
-local function seedName(s) return s[2] .. (s[8] and " Augment" or " Seeds") end
+local function seedName(s) return s[2] .. ((s[7] == 5 or s[8] == "wake") and "" or s[8] and " Augment" or " Seeds") end
 local function seedsUp() return seeds.list and os.clock() - seeds.heardAt < 30 end
 local lastSeq = 0
 local function seedCmd(t)
@@ -877,8 +877,8 @@ end
 local function seedRadio()
   openModems()
   while true do
-    if not seeds.id then rednet.broadcast({ type = "hello", aug = true }, PROTO)
-    elseif not seedsUp() then rednet.send(seeds.id, { type = "hello", aug = true }, PROTO) end
+    if not seeds.id then rednet.broadcast({ type = "hello", aug = true, wake = true }, PROTO)
+    elseif not seedsUp() then rednet.send(seeds.id, { type = "hello", aug = true, wake = true }, PROTO) end
     local c = seeds.send[1]
     if c and os.clock() > c.till then seeds.send = {}; say("The seed maker didn't answer. Is it on and in range?")
     elseif c and seeds.id then rednet.send(seeds.id, c, PROTO) end
@@ -891,8 +891,8 @@ local function seedRadio()
     sleep(2)
   end
 end
-local GROUPS = { "Materials", "Mob drops", "Other", "Augments" }
-local PLANTED = 5                           -- the tab with the seeds that are already in the ground
+local GROUPS = { "Materials", "Mob drops", "Other", "Augments", "Awakened" }
+local PLANTED = 6                           -- the tab with the seeds that are already in the ground
 local function seedRows(group)
   local a, b, find = {}, {}, ui.search:lower()
   for i, s in ipairs(seeds.list) do
@@ -909,7 +909,7 @@ local function judge(r, n)
   local worst, maybe
   for _, l in ipairs(r[2]) do
     local miss = n * l[2] - l[3]
-    if miss > 0 then if l[4] then maybe = true elseif not worst then worst = { miss, l[1], l[5] } end end
+    if miss > .01 then if l[4] then maybe = true elseif not worst then worst = { math.ceil(miss - .01), l[1], l[5] } end end
   end
   if worst then return "short", worst end
   return maybe and "maybe" or "craft"
@@ -945,10 +945,11 @@ function drawSeeds(m, name, w, h, hits, mode)
   if s then
     local n = seeds.amount[name] or s[8] and 1 or FIELD_SEEDS
     local takes = s[8] or s[6] and { { s[4], 4 }, { s[5], 4 }, { s[6], 1 } } or { { s[4], 8 }, { s[5], 1 } }
-    local low = math.max(0, #takes - 3)                -- an augment can take one thing more
+    local four = s[7] == 5 and 3 or 0                  -- the four elements of an awakened thing share the first line
+    local low = math.max(0, #takes - four - 3)         -- an augment can take one thing more
     button(m, hits, 2, 3, " < Back ", C.gray, "seedback"); put(m, 12, 3, fit(seedName(s), w - 13), TIER[s[3]])
     local v = seeds.n and seeds.n[pick]
-    local lacks, maybe, crafts
+    local lacks, maybe, crafts, bad4, least
     for k, part in ipairs(takes) do
       local each, by = part[2], part[3] and "makes " or "ME crafts "    -- the altar makes the lower augment itself
       local t, col = "...", C.lightGray
@@ -960,7 +961,15 @@ function drawSeeds(m, name, w, h, hits, mode)
         elseif verdict == "maybe" then t, col, maybe = by .. commas(each * n - r[1]), C.yellow, true
         elseif verdict == "craft" then t, col, crafts = by .. commas(each * n - r[1]), C.lime, true end
       end
-      put(m, 2, 4 + k, fit(commas(each * n) .. " x " .. part[1], w - #t - 3)); put(m, w - #t, 4 + k, t, col)
+      local what = part[1]
+      if k <= four + 1 and four > 0 then               -- show the worst of the four
+        what = "Air, Earth, Water, Fire Essence each"
+        if r and col == C.lime and not bad4 then least = math.min(least or r[1], r[1]); t = "have " .. compact(least)
+        elseif r and col ~= C.lime then bad4 = bad4 or { t, col } end
+        if bad4 then t, col = bad4[1], bad4[2] end
+      end
+      local y = 4 + math.max(1, k - four)
+      put(m, 2, y, (" "):rep(w - 2)); put(m, 2, y, fit(commas(each * n) .. " x " .. what, w - #t - 3)); put(m, w - #t, y, t, col)
     end
     local t, col = "Ready: everything is in the ME.", C.lime
     if not v then t, col = "Looking in the ME...", C.lightGray
@@ -997,7 +1006,8 @@ function drawSeeds(m, name, w, h, hits, mode)
     for _, l in ipairs(seeds.list) do if planted[l[1]] == true then down = down + 1 end end
     for g = 0, PLANTED do
       local t = " " .. (g == 0 and "All" or g == PLANTED and "Planted " .. down or GROUPS[g]) .. " "
-      if w < 57 then t = ({ [0] = " All ", " Mats ", " Mobs ", " Etc ", " Augs ", w < 48 and " Planted" or " Planted " .. down .. " " })[g] end
+      if w < 67 then t = ({ [0] = " All ", " Mats ", " Mobs ", " Etc ", " Augs ", " Awake ", " Planted " .. down .. " " })[g] end
+      if w < 48 then t = ({ [0] = " All", " Mat", " Mob", " Etc", " Aug", " Awk", " Planted" })[g] end
       button(m, hits, x, 3, t, g == group and C.green or C.gray, "seedgroup", g); x = x + #t
     end
     if #list == 0 then
