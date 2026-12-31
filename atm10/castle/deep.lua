@@ -9,7 +9,7 @@
 -- I carry a trash can, if the ME has one (while building and finishing too): stone the ME has plenty of goes in there, so I needn't fly home. Ores never do.
 -- Slot 16 holds one furnace: placed, it shows me which way I'm facing. Where I am I know from my fuel: every move costs 1.
 -- Never move me by hand; to start over from home: rm deep.*  is NOT enough (it would take deep.lua too): rm deep.state  then deep <number>
-local V = "2.2"
+local V = "2.3"
 if not KEEPER then
   local args, keep, FROM = { ... }, {}, "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/deep.lua"
   -- stop: every move, dig and placing waits. home: at the next spot I fly home and rest there. Kept on disk, so a restart changes nothing
@@ -979,7 +979,7 @@ local function airStep(c)              -- one step through air; false when somet
   if s == "f" then face(WAY[c]) end
   local a, b, d = spot(s); local k = key(a, b, d)
   for try = 1, 4 do
-    local there, w = look[s]()
+    local there, w = look[s](); if there and FLUID[w.name] then there = false end      -- water is no wall
     if there and not w.name:match("^computercraft:turtle") and w.name ~= CAN then solidAt[k] = true; return false end
     if not there then
       note("M", a, b, d, turtle.getFuelLevel())
@@ -1007,7 +1007,17 @@ local function through(tx, ty, tz, most)   -- fly there; false when there's no w
 end
 toMine = function()                    -- back to my shaft
   if y <= CAP and not (x == STRIPX and z == plan.za) then
-    local lo, hi = bounds(y); local h = math.max(lo, math.min(hi, y)); through(STRIPX, h, plan.za)
+    local lo, hi = bounds(y)
+    if y > hi and x ~= STRIPX then      -- 2.2 went up through the ceiling when something was in its shaft: down again, and put back the floors I cut
+      while y > hi do if not step("d") then sleep(1) end end
+      if J() == 5 then st.mend = true; save(); addMend() end
+    end
+    local h, try = math.max(lo, math.min(hi, y)), 0
+    while not through(STRIPX, h, plan.za) do      -- never go up anywhere else than in my shaft
+      try = try + 1; solidAt = {}
+      if try % 4 == 3 and through(STRIPX + 1, h, plan.za, 400) then face(0); step("f")
+      else h = math.random(lo, hi); say("Something is in my shaft. I'm " .. at() .. ". I keep trying.", true); sleep(2) end
+    end
   end
 end
 local function myHole(k) for _, q in ipairs(st.holes or {}) do if q == k then return true end end end      -- the last ones I opened: a crash can bring them back open
@@ -1071,9 +1081,10 @@ function finishing()
       if y > hi or y < lo then toMine(); toY(ty) end
       local z3 = tx >= 0 and tx < 48 and tz >= 0 and tz < 48 and FLOORS[r] > 3
       ok = through(tx, ty, tz, second and 6000 or z3 and 400 or 900)
-      for _ = 1, second and 6 or 0 do if ok then break end sleep(10); solidAt, busyAt = {}, {}; ok = through(tx, ty, tz, 6000) end      -- the last try: wait for whoever stands there
+      for _ = 1, second and 6 or 0 do if ok or not next(busyAt) then break end say("Waiting for somebody to get out of the way", true); sleep(8); solidAt, busyAt = {}, {}; ok = through(tx, ty, tz, 6000) end      -- the last try: wait for whoever stands there
       if not ok then why = "no way there"
       elseif o[4] == "f" then face(o[6]); ok, why = ensure("f", k)
+      elseif o.mend then ok, why = ensure(o[4], k)
       else ok, why = swap(o[4], k) end
       if not ok and why ~= "none left" and k == "minecraft:glowstone" and o[4] ~= "f" then st.dark = true end
     end
@@ -1101,6 +1112,12 @@ function rowsOf(list)                  -- their rows, the row beside them, and t
   for _, n in ipairs(list) do local q = own[crewOf(P(), n)]; for z = q[1] - 1, q[2] + 1 do add(z) end
     if P() == 1 and q[1] < 0 then add(-1); add(0); add(-2) elseif P() == 3 then add(47); add(48); add(49) end end
   return " " .. table.concat(out, " ") .. " "
+end
+function addMend()                -- the floors and ceilings I cut one beside my shaft go back in, right before I close it
+  if not st.mend or J() ~= 5 or not ops or ops.mended then return end
+  local _, lists = readPlan(); local at = #ops + 1; for i, o in ipairs(ops) do if o[4] == "s" then at = i; break end end
+  if at > st.idx then for _, o in ipairs(lists(4)) do if o[1] == STRIPX + 1 and o[3] == plan.za and (o[4] == "d" or o[4] == "u") then o.mend = true; table.insert(ops, at, o) end end end
+  ops.mended = true
 end
 function lateLast(list)                -- my list with those rows behind the others, my shaft at the very end. st.late stays the same for the whole step, so the numbers do too
   local a, b, c = {}, {}, {}
@@ -1229,7 +1246,7 @@ function getPlan()               -- the plan of this part, from GitHub; it ends 
     if not good() then told = nil; say("Waiting for my plan from GitHub"); sleep(8) end
   end
 end
-local function readPlan(name)
+function readPlan(name)
   local h = fs.open(name or planFile(), "r"); if not h then return nil end
   local function words() local t = {}; for w in (h.readLine() or ""):gmatch("%S+") do t[#t + 1] = tonumber(w) or w end return t end
   local c, s, b = words(), words(), words()
@@ -1326,7 +1343,7 @@ end
 while true do
   getPlan(); local lists; own, lists = readPlan(); setFloors(); useStrip(); ops = not wetJob() and planFile() == "deep.plan" .. P() and lists(J()) or nil
   if ops and J() == 5 and P() == 3 and st.n > 16 then ops[#ops + 1] = { STRIPX, 0, plan.za, "s" } end      -- no shaft to close, but the spots where somebody was in the way get their second try too
-  if ops and J() == 5 and st.late then ops = lateLast(ops) end
+  if ops and J() == 5 and st.late then ops = lateLast(ops) end; addMend()
   if x == HX() and z == HZ and y == HOME_Y then dock(); gear(); if wetJob() and not st.idle and bins() then fuelUp(12000, 12000) elseif turtle.getFuelLevel() < 2500 then fuelUp(2500) end end
   if not st.idle and not st.dug then
     if x == HX() and z == HZ and y == HOME_Y then KEEPER.rest() end

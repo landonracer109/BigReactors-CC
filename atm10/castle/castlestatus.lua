@@ -3,7 +3,7 @@
 -- everywhere; without one only when they're home. STOP: every turtle freezes where it is. HOME: they fly home and rest. GO: on with the work.
 -- - and +: how many of them work at the same time, the others rest at home. With the file claude.key on it, the computer sends a report every five minutes.
 -- The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
-local V, CH, ORDERS = "2.3", 4471, 4473
+local V, CH, ORDERS = "2.4", 4471, 4473
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -548,7 +548,7 @@ local function draw()
   if known == 0 then now = 1 end
   local over = DEEP and PART < 3 and known == crew             -- this part is done: now the loaders move
   if over then for n = 1, crew do local m = T[n]; if SECT.crew(PART, n) and not (m.idle and (PART == 0 and m.stage == 200 and (tonumber(tostring(m.castle):match("^%d+%.%d+")) or 0) >= 1.9 or m.stage == PART * 1000 + 500)) then over = false end end end
-  local stale = {}; if over and PART > 0 then for n = 1, crew do if (tonumber(tostring(T[n].castle):match("^%d+%.%d+")) or 0) < 2.2 then stale[#stale + 1] = n end end end      -- 2.2 has other plans for parts 2 and 3: all of them or none
+  local stale = {}; if over and PART > 0 then for n = 1, crew do if (tonumber(tostring(T[n].castle):match("^%d+%.%d+")) or 0) < 2.3 then stale[#stale + 1] = n end end end      -- 2.2 has other plans for parts 2 and 3, 2.3 can't leave its shaft through a ceiling: all of them or none
   for n = 1, crew do local m = T[n]; if m and job(m) == 5 then local o = tonumber(m.of) or 0; of = of + o; put = put + (m.idle and o or math.min(o, tonumber(m.done) or 0)) end end
   local s = samples[#samples]
   if known == crew and (not s or clock - s[1] > 60) then samples[#samples + 1] = { clock, all, put }; if #samples > 600 then table.remove(samples, 1) end end
@@ -605,7 +605,7 @@ local function draw()
   table.sort(order, function(p, q) if p.rank ~= q.rank then return p.rank < q.rank end if #p.who ~= #q.who then return #p.who > #q.who end return p.key < q.key end)
   local L = {}
   if yours then L[1] = { "Empty the house on top first, chests too: it gets taken down. Then tap START THE CASTLE twice, or press Y on any turtle.", C.yellow }
-  elseif over and #stale > 0 then L[1] = { "Part " .. PART .. " is done. First tap UPDATE: turtle " .. list(stale) .. " needs version 2.2. Leave the loaders till then.", C.orange }
+  elseif over and #stale > 0 then L[1] = { "Part " .. PART .. " is done. First tap UPDATE: turtle " .. list(stale) .. " needs version 2.3. Leave the loaders till then.", C.orange }
   elseif over then L[1] = { (PART == 0 and "All dug!" or "Part " .. PART .. " is done.") .. " Put the loaders where the map shows, then tap START PART " .. PART + 1 .. " twice.", C.yellow }
   elseif next5 then L[1] = { "The castle stands! With the blocks for the 5x5 in the ME: tap DIG THE 5x5 twice, or press Y on any turtle.", C.yellow }
   elseif known == 0 then L[1] = { air and "Nobody heard yet. Turtles without an ender modem only report when they're home." or wired and "I only hear turtles that are home." or "I need a modem.", C.orange } end
