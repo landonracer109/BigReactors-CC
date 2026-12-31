@@ -1,4 +1,4 @@
--- Seed Maker 1.11 : pick a Mystical Agriculture seed or augment, pick how many, the computer runs the altar.
+-- Seed Maker 1.12 : pick a Mystical Agriculture seed or augment, pick how many, the computer runs the altar.
 -- Needs: an ME Bridge, an Infusion Altar and its 8 Infusion Pedestals, all on this computer's wired
 -- network, and a redstone block touching the altar (it keeps the altar switched on).
 -- Everything comes out of the ME and the finished seeds go back into the ME.
@@ -8,7 +8,7 @@
 -- needs by itself; the Cognizant Dust has to be in the ME.
 -- With a wireless modem on it, stockkeep's Seeds page shows and orders everything from far away.
 -- Save it as startup.lua so it starts by itself. A monitor is used too if there is one.
-local VERSION = "1.11"
+local VERSION = "1.12"
 local STATE = "seedmaker.db"
 
 -- every seed in the pack: essence tier, seed, what goes on the other four pedestals
@@ -404,7 +404,7 @@ for t, id, mat in DATA:gmatch("(%d) (%S+) (%S+)") do
   s.group, s.each, s.mats, s.full = GROUP[id] or s.souls and 2 or 1, 4, { s }, s.label .. " Seeds"
   SEEDS[#SEEDS + 1] = s; BYID[id] = s
 end
-local ALTARMADE, PLAIN = {}, {}           -- augments the altar makes for the next one; items only taken when they are not enchanted, named or worn
+local ALTARMADE, PLAIN, WOKEN = {}, {}, {}           -- augments the altar makes for the next one; items only taken when they are not enchanted, named or worn
 for t, id, from, mats in AUGMENTS:gmatch("(%d) (%S+) (%S+) ([^\n]+)") do
   local s = { id = id .. "_augment", tier = tonumber(t), label = pretty(id), item = "mysticalagriculture:" .. id .. "_augment", essence = ESSENCE[tonumber(t)],
               base = from == "-" and BLANK or "mysticalagriculture:" .. from .. "_augment", below = from ~= "-" and from .. "_augment" or nil, group = 4, aug = true, single = true, mats = {} }
@@ -432,7 +432,7 @@ do
     s.full = pretty(s.id); BLOCK = BLOCK or s
     for _, m in ipairs({ { DUST, dust }, { GEM, gems }, { INGOT, ingots } }) do
       if m[2] ~= "0" then s.mats[#s.mats + 1] = { mat = m[1], matName = pretty(m[1]), each = tonumber(m[2]), plain = true } end end
-    SEEDS[#SEEDS + 1] = s; BYID[s.id] = s; PLAIN[base], PLAIN[s.item] = true, true    -- never your enchanted ones
+    SEEDS[#SEEDS + 1] = s; BYID[s.id] = s; WOKEN[s.item] = true    -- a worn or enchanted one is fine: the altar keeps its enchantments and augments
     local from = "minecraft:" .. ((id:find("bow$") or id:find("shears") or id:find("rod$")) and "" or "diamond_") .. id:gsub("^supremium_", "")
     if gems == "2" and not id:find("paxel") and not id:find("scythe") and not id:find("sickle") then for _, t in ipairs({ "inferium", "prudentium", "tertium", "imperium", "supremium" }) do
       local now = MA .. t .. id:sub(10)
@@ -553,7 +553,7 @@ local function lookAtME()
       craftable[it.name] = true; tagsOf(it, function(t) craftable["#" .. t] = true end) end end
     for name in pairs(ALTARMADE) do craftable[name] = true end
   end
-  local s = { n = {}, tag = {}, full = {}, inside = inside, round = round, crafting = crafting }
+  local s = { n = {}, plain = {}, tag = {}, full = {}, inside = inside, round = round, crafting = crafting }
   for _, it in pairs(l) do if type(it) == "table" and it.name then
     local c = tonumber(it.count) or 0
     local key = fullKey(it)
@@ -562,6 +562,7 @@ local function lookAtME()
       s.full[key].count = s.full[key].count + c
     elseif not (PLAIN[it.name] and it.nbt and it.nbt ~= "") then
       s.n[it.name] = (s.n[it.name] or 0) + c
+      if not it.nbt or it.nbt == "" then s.plain[it.name] = (s.plain[it.name] or 0) + c end
       tagsOf(it, function(tag) kinds[tag][it.name] = true; s.tag[tag] = s.tag[tag] or {}; s.tag[tag][it.name] = (s.tag[tag][it.name] or 0) + c end)
     end
   end end
@@ -732,7 +733,7 @@ end
 ------------------------------------------------------------------------------------------ the altar
 local function credit(item)
   local forNext
-  local w = PLAIN[item] and item:find("awakened_supremium_", 1, true) ~= nil or item == BLOCK.item    -- each altar has its own
+  local w = WOKEN[item] == true    -- each altar has its own
   for _, o in ipairs(queue) do if o.sub and w == (BYID[o.sub].wake ~= nil) then forNext = forNext or BYID[o.sub].item == item; o.sub = nil end end
   if not forNext then for _, o in ipairs(queue) do
     if BYID[o.id].item == item and o.made < o.want then
@@ -1020,7 +1021,7 @@ local function makeWake(o, s)
     for _, q in ipairs(queue) do if q.sub and BYID[q.sub].wake then q.sub = nil end end
     if s ~= top then o.sub = s.id end
     save()                                -- so a restart knows what this one is for
-    if (tonumber((ask(bridge, "exportItem", wake.altar, { name = s.base, count = 1, nbtHash = "" }))) or 0) < 1 then o.sub = nil; stockAt = -1e9; return note("The ME Bridge can't move " .. label(s.base) .. " here", 3) end
+    if (tonumber((ask(bridge, "exportItem", wake.altar, { name = s.base, count = 1, nbtHash = (stock.plain[s.base] or 0) > 0 and "" or nil }))) or 0) < 1 then o.sub = nil; stockAt = -1e9; return note("The ME Bridge can't move " .. label(s.base) .. " here", 3) end
   end
   for _, k in ipairs({ s.base, GEM, INGOT }) do if asked[k] and not asked[k].bad then asked[k].ran = true end end
   stockAt = -1e9
