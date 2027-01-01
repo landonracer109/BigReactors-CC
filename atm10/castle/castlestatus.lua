@@ -3,7 +3,7 @@
 -- everywhere; without one only when they're home. STOP: every turtle freezes where it is. HOME: they fly home and rest. GO: on with the work.
 -- - and +: how many of them work at the same time, the others rest at home. With the file claude.key on it, the computer sends a report every five minutes.
 -- The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
-local V, CH, ORDERS = "2.4", 4471, 4473
+local V, CH, ORDERS = "2.5", 4471, 4473
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -199,16 +199,17 @@ local function height()                                    -- how high the castl
     local h = m.idle and TOP or tonumber(tostring(m.msg):match("height (%-?%d+)")) or m.h or GROUND; m.h = h; s = s + h; n = n + 1 end end
   return n > 0 and s / n or GROUND
 end
--- ok, home (done with its part), wait (the ME is short of something), bad (somebody has to look), away (no ender modem, so nothing heard), quiet, none
+-- ok, home (done with its part), wait (the ME is short of something), turn (waits for another turtle), bad (somebody has to look), away (no ender modem, so nothing heard), quiet, none
 local function how(m)
   if not m then return "none" end
-  if m.bad then return tostring(m.msg):match("^Waiting for") and "wait" or "bad" end
+  if m.bad then local w = tostring(m.msg):match("^Waiting for (.+)"); if not w then return "bad" end
+    return (w:match("^turtle %d") or w:match("^somebody") or w:match("^the status computer")) and "turn" or "wait" end
   if m.idle then return "home" end
   if m.held and os.clock() - m.t < 120 then return "held" end
   if os.clock() - m.t > 120 then if os.clock() < 120 then return "away" end return m.far and "quiet" or "away" end
   return "ok"
 end
-local TILE = { ok = C.lime, home = C.lightBlue, wait = C.orange, bad = C.red, away = C.green, quiet = C.orange, held = C.yellow, none = C.blue }
+local TILE = { ok = C.lime, home = C.lightBlue, wait = C.orange, turn = C.yellow, bad = C.red, away = C.green, quiet = C.orange, held = C.yellow, none = C.blue }
 
 ---------------------------------------------------------------- drawing
 local function at(x, y, t, fg, bg) if y < 1 or y > H then return end buf.setCursorPos(x, y); buf.setTextColour(fg or C.white); buf.setBackgroundColour(bg or C.black); buf.write(t) end
@@ -248,7 +249,7 @@ local function big(x, y, t, c)                             -- every dot of the f
 end
 local function marks(tox, toy, fat, seen)                        -- the turtles as dots: the key of a dot -> its colour
   local M = {}
-  for _, kind in ipairs({ "home", "held", "away", "ok", "quiet", "wait", "bad" }) do for n = 1, crew do local m = T[n]
+  for _, kind in ipairs({ "home", "held", "away", "ok", "quiet", "turn", "wait", "bad" }) do for n = 1, crew do local m = T[n]
     if m and how(m) == kind and (not seen or seen(m)) then local px, py = tox(m), toy(m)
       local s = fat and not home(m) and 1 or 0
       for a = 0, s do for b = 0, s do M[(py + b) * 1000 + px + a] = TILE[kind] end end end end end
@@ -498,8 +499,9 @@ local function wanted()                                     -- the version they 
   local v = newest and (DEEP and newest.deep or newest.castle) or nil
   for n = 1, crew do local m = T[n]; if m and (not v or newer(m.castle, v)) then v = m.castle end end return v
 end
-local INKS = { ok = C.lime, away = C.lime, home = C.lightBlue, wait = C.orange, bad = C.red, quiet = C.red, held = C.yellow, none = C.lightGrey }
+local INKS = { ok = C.lime, away = C.lime, home = C.lightBlue, wait = C.orange, turn = C.yellow, bad = C.red, quiet = C.red, held = C.yellow, none = C.lightGrey }
 local function saying(m, k, small)
+  if small and k == "turn" then return "Waiting" end
   if small and (k == "wait" or k == "bad" or k == "quiet" or k == "home") then return k == "wait" and "Short of items" or k == "bad" and "Needs you" or k == "quiet" and "Silent" or "Done" end
   if k == "none" then return "Not heard yet" elseif k == "quiet" then return "Silent: are its chunks loaded?" elseif k == "away" then return "Out working"
   elseif k == "home" then return job(m) == 5 and "Finished" or "Done, waiting for the others" end
@@ -541,7 +543,7 @@ end
 local function draw()
   buf.setVisible(false); buf.setBackgroundColour(C.black); buf.clear(); touch = {}
   local F, all, known = sums(); local clock = os.clock()
-  local N = { ok = 0, home = 0, wait = 0, bad = 0, away = 0, quiet = 0, held = 0, none = 0 }; for n = 1, crew do local k = how(T[n]); N[k] = N[k] + 1 end
+  local N = { ok = 0, home = 0, wait = 0, turn = 0, bad = 0, away = 0, quiet = 0, held = 0, none = 0 }; for n = 1, crew do local k = how(T[n]); N[k] = N[k] + 1 end
   local now, ready, put, of = 5, 0, 0, 0
   for n = 1, crew do local m = T[n]; if m then now = math.min(now, job(m)); if job(m) == 4 and m.idle then ready = ready + 1 end end end
   if DEEP then now = 5; for n = 1, crew do local m = T[n]; if m and SECT.crew(PART, n) then now = math.min(now, math.floor(m.stage / 1000) < PART and 3 or math.max(2, job(m))) end end end
@@ -564,7 +566,7 @@ local function draw()
   local function stat(label, value, c) if x + #label + #value + 1 > W then return end at(x, 2, label, C.lightGrey); at(x + #label + 1, 2, value, c or C.white); x = x + #label + #value + 4 end
   if now == 5 and of > 0 and not DEEP then stat("Blocks", comma(put) .. " of " .. comma(of)); stat("Per hour", rate and rate > 0 and comma(rate) or "-") end
   stat("Time left", eta); stat("Working", tostring(N.ok + N.away), C.lime)
-  if N.held > 0 then stat("Resting", tostring(N.held), C.yellow) end if N.home > 0 then stat("Done", tostring(N.home), C.lightBlue) end if N.wait > 0 then stat("Short", tostring(N.wait), C.orange) end
+  if N.held > 0 then stat("Resting", tostring(N.held), C.yellow) end if N.turn > 0 then stat("Waiting", tostring(N.turn), C.yellow) end if N.home > 0 then stat("Done", tostring(N.home), C.lightBlue) end if N.wait > 0 then stat("Short", tostring(N.wait), C.orange) end
   local speed = tps(); if speed then stat("TPS", ("%.1f"):format(speed), speed < 15 and C.red or speed < 18.5 and C.orange or C.lime) end
   if N.bad > 0 then stat("Stuck", tostring(N.bad), C.red) end if N.quiet > 0 then stat("Silent", tostring(N.quiet), C.red) end if N.none > 0 then stat("Not heard", tostring(N.none)) end
 
@@ -601,6 +603,8 @@ local function draw()
   local function add(key, rank, c, n) local g = groups[key]; if not g then g = { key = key, rank = rank, c = c, who = {} }; groups[key] = g; order[#order + 1] = g end g.who[#g.who + 1] = n end
   for n = 1, crew do local m = T[n]; local k, t = how(m), m and tostring(m.msg or "") or ""
     if k == "bad" then add("Needs you: " .. t, 1, C.red, n) elseif k == "wait" then add("The ME is out of " .. (t:match("^Waiting for ([^:]+)") or "something"), 2, C.orange, n)
+    elseif k == "turn" then local who = t:match("^Waiting for turtle ([%d ]+) to finish building")
+      add(who and "Nothing is missing: these go on when turtle " .. who .. " is done building" or t, 4, C.yellow, n)
     elseif k == "quiet" then add("Silent, are their chunks loaded?", 3, C.red, n) end end
   table.sort(order, function(p, q) if p.rank ~= q.rank then return p.rank < q.rank end if #p.who ~= #q.who then return #p.who > #q.who end return p.key < q.key end)
   local L = {}
