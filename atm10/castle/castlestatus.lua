@@ -3,7 +3,7 @@
 -- everywhere; without one only when they're home. STOP: every turtle freezes where it is. HOME: they fly home and rest. GO: on with the work.
 -- - and +: how many of them work at the same time, the others rest at home. With the file claude.key on it, the computer sends a report every five minutes.
 -- The button starts the castle once all rooms are done, and the 5x5 under it once the castle stands.
-local V, CH, ORDERS = "2.5", 4471, 4473
+local V, CH, ORDERS = "2.6", 4471, 4473
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
 local JOBS = { "River", "Digging", "Drying", "Rooms", "Castle" }
 local SAY = { "Filling the river so nothing floods", "Digging the base out to 3x3 chunks", "Looking for leaks and closing them", "Building the new rooms", "Building the castle" }
@@ -352,18 +352,18 @@ local function deepScene(x0, y0, w, h)
 end
 local function deepMap(x0, y0, now)
   dots(x0, y0, 40, 27, function(px, py)
-    local x, z = px - 32, py - 17; if not LANE[z] or x > 47 then return C.green end
+    local x, z = 47 - px, 63 - py; if not LANE[z] or x > 47 then return C.green end
     local n = LANE[z]; if x >= -1 and z >= 0 and z < 48 then return rowAt(z, 5) * 48 > math.max(0, x) and C.white or C.grey end
     local long = n < 16 or n > 33; local u = (x + 32) / (long and 80 or 31)
     if u < rowAt(z, 5) then return C.white elseif u < rowAt(z, 4) then return C.lightGrey elseif u < upTo(n, 2) then return C.yellow end
     return C.purple
-  end, marks(function(m) return m.x + 32 end, function(m) return m.z + 17 end, true))
+  end, marks(function(m) return 47 - m.x end, function(m) return 63 - m.z end, true))
 end
--- the 5x5 chunks with the loaders for part p; w: the computer and the ME Bridge stand in the second one of the top row
+-- the 5x5 chunks with the loaders for part p, south on top like the map from above: whoever reads the screen looks south
 local function loaders(x0, y0, p)
-  local M = SECT.map[p]; at(x0, y0, " NORTH" .. (" "):rep(24), C.lightGrey)
+  local M = SECT.map[p]; at(x0, y0, " SOUTH (the way you face)     ", C.lightGrey)
   for r = 1, 5 do for c = 1, 5 do
-    local q = M[r]:sub(c, c); local bg = q == "." and C.blue or q:upper() == "A" and (q == "A" and C.lime or C.green) or (q == "B" and C.yellow or C.orange)
+    local q = M[6 - r]:sub(6 - c, 6 - c); local bg = q == "." and C.blue or q:upper() == "A" and (q == "A" and C.lime or C.green) or (q == "B" and C.yellow or C.orange)
     for i = 0, 2 do at(x0 + (c - 1) * 7, y0 + 1 + (r - 1) * 4 + i, i == 1 and (q == "." and "      " or q:match("%u") and " NEW  " or " stay ") or "      ", C.black, bg) end
   end end
   at(x0, y0 + 21, "  ", nil, C.lime); at(x0 + 3, y0 + 21, "you: 7", C.white); at(x0 + 13, y0 + 21, "  ", nil, C.yellow); at(x0 + 16, y0 + 21, "your friend: 7", C.white)
@@ -578,7 +578,7 @@ local function draw()
     if over and ph >= 23 then loaders(px, 4, PART + 1)
     elseif showMap then if ph == 27 then if DEEP then deepMap(px, 3, now) else map(px, 3, now, F, high) end end
     elseif DEEP then deepScene(px, 3, pw, ph) elseif now == 5 or yours then castleScene(px, 3, pw, ph, now == 5 and high or 0) else digScene(px, 3, pw, ph, F) end
-    at(px, 3, over and " LOADERS FOR PART " .. PART + 1 .. " " or showMap and " FROM ABOVE " or " FROM THE WEST ", C.black, C.lightGrey); touch[#touch + 1] = { px, W, 3, 2 + ph, "picture" }
+    at(px, 3, over and " LOADERS FOR PART " .. PART + 1 .. " " or showMap and (DEEP and " FROM ABOVE, SOUTH ON TOP " or " FROM ABOVE ") or " FROM THE WEST ", C.black, C.lightGrey); touch[#touch + 1] = { px, W, 3, 2 + ph, "picture" }
     if cols == 1 or showMap then drawLog(px, 4 + ph, pw, H - 5 - ph) end
   end
 
