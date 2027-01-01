@@ -1,4 +1,4 @@
--- Seed Maker 1.12 : pick a Mystical Agriculture seed or augment, pick how many, the computer runs the altar.
+-- Seed Maker 1.13 : pick a Mystical Agriculture seed or augment, pick how many, the computer runs the altar.
 -- Needs: an ME Bridge, an Infusion Altar and its 8 Infusion Pedestals, all on this computer's wired
 -- network, and a redstone block touching the altar (it keeps the altar switched on).
 -- Everything comes out of the ME and the finished seeds go back into the ME.
@@ -6,9 +6,10 @@
 -- With an Awakening Altar too (4 Awakening Pedestals, 4 Essence Vessels, a redstone block, all on the same
 -- wired network) it makes awakened supremium armor, tools and blocks. It makes the blocks an armor piece
 -- needs by itself; the Cognizant Dust has to be in the ME.
+-- Magical Soil (goes under the farmland of allthemodium, vibranium and unobtainium seeds) is on the list too.
 -- With a wireless modem on it, stockkeep's Seeds page shows and orders everything from far away.
 -- Save it as startup.lua so it starts by itself. A monitor is used too if there is one.
-local VERSION = "1.12"
+local VERSION = "1.13"
 local STATE = "seedmaker.db"
 
 -- every seed in the pack: essence tier, seed, what goes on the other four pedestals
@@ -316,6 +317,8 @@ mysticalagriculture:imperium_essence 4 mysticalagriculture:tertium_essence
 mysticalagriculture:supremium_essence 4 mysticalagriculture:imperium_essence
 mysticalagradditions:insanium_essence 4 mysticalagriculture:supremium_essence
 mysticalagradditions:insanium_block 9 mysticalagradditions:insanium_essence
+mysticalagradditions:insanium_farmland 1 mysticalagradditions:insanium_essence
+mysticalagradditions:insanium_farmland 1 minecraft:farmland
 mysticalagriculture:prosperity_seed_base 4 mysticalagriculture:prosperity_shard
 mysticalagriculture:prosperity_seed_base 1 minecraft:wheat_seeds
 mysticalagriculture:soulium_seed_base 1 mysticalagriculture:prosperity_seed_base
@@ -403,6 +406,11 @@ for t, id, mat in DATA:gmatch("(%d) (%S+) (%S+)") do
   if s.tag then s.matName = tagName(s.tag) end
   s.group, s.each, s.mats, s.full = GROUP[id] or s.souls and 2 or 1, 4, { s }, s.label .. " Seeds"
   SEEDS[#SEEDS + 1] = s; BYID[id] = s
+end
+do                                        -- not a seed, but the same altar makes it: the ATM metals only grow with this under their farmland
+  local s = { id = "magical_soil", tier = 7, label = "Magical Soil", full = "Magical Soil", item = "kubejs:magical_soil", essence = ESSENCE[7], base = "mysticalagradditions:insanium_farmland",
+              group = 1, each = 4, single = true, soil = true, mat = "mysticalagradditions:dragon_scale", matName = "Dragon Scale" }
+  s.mats = { s }; SEEDS[#SEEDS + 1] = s; BYID[s.id] = s
 end
 local ALTARMADE, PLAIN, WOKEN = {}, {}, {}           -- augments the altar makes for the next one; items only taken when they are not enchanted, named or worn
 for t, id, from, mats in AUGMENTS:gmatch("(%d) (%S+) (%S+) ([^\n]+)") do
@@ -1316,7 +1324,7 @@ end
 local function news()
   local q = {}
   for i, o in ipairs(queue) do
-    q[i] = { o.uid, BYID[o.id].label, o.made, o.want, o.made >= o.want and "Done, in your ME" or o.note or "Waiting its turn", o.bad and o.made < o.want or false, BYID[o.id].tier, BYID[o.id].wake and "wake" or BYID[o.id].aug }
+    q[i] = { o.uid, BYID[o.id].label, o.made, o.want, o.made >= o.want and "Done, in your ME" or o.note or "Waiting its turn", o.bad and o.made < o.want or false, BYID[o.id].tier, (BYID[o.id].wake or BYID[o.id].soil) and "wake" or BYID[o.id].aug }
   end
   return { type = "state", queue = q, status = status, bad = statusCol == colors.red, paused = paused, ack = ack, version = VERSION, oops = updateNote }
 end

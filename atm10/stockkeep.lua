@@ -27,7 +27,7 @@
 -- maker's numbers as a file in a private GitHub repo. It needs the file claude.key with two lines:
 -- https://api.github.com/repos/<you>/<repo>/contents/ and a GitHub key that may only write to that repo.
 -- Hold Ctrl+T to stop it.
-local VERSION = "v1.33"
+local VERSION = "v1.34"
 
 local CFG = {
   check     = 10,     -- seconds between stock checks
@@ -623,7 +623,7 @@ end
 local PROTO = "seedmaker"
 local TIER = { C.yellow, C.lime, C.orange, C.lightBlue, C.red, C.purple, C.cyan }
 local seeds = { heardAt = -1e9, send = {}, pick = {}, amount = {}, group = {} }   -- list, n, state come from the altar
-local function seedName(s) return s[2] .. ((s[7] == 5 or s[8] == "wake") and "" or s[8] and " Augment" or " Seeds") end
+local function seedName(s) return s[2] .. ((s[7] == 5 or s[8] == "wake" or s[1] == "magical_soil") and "" or s[8] and " Augment" or " Seeds") end
 local function seedsUp() return seeds.list and os.clock() - seeds.heardAt < 30 end
 local lastSeq = 0
 local function seedCmd(t)
