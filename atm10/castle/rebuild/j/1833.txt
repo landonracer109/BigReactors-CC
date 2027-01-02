@@ -1,0 +1,7 @@
+job 1833 s 64 316
+blocks minecraft:quartz_slab
+17,134,57,m
+17,134,56,m
+17,134,56,f,1,1
+17,134,57,m
+end

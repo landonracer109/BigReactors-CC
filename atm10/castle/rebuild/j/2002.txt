@@ -1,0 +1,9 @@
+job 2002 s 64 316
+blocks rechiseled:gold_block_small_bricks_stairs
+16,141,-9,m
+16,141,-7,m
+16,142,-7,m
+16,142,-7,f,1,2
+16,141,-7,m
+16,141,-9,m
+end

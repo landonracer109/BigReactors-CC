@@ -1,0 +1,7 @@
+job 1988 s 64 316
+blocks minecraft:gold_block
+41,133,33,m
+40,133,33,m
+40,133,33,f,1,0
+41,133,33,m
+end

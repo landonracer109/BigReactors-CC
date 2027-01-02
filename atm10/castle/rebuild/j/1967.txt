@@ -1,0 +1,7 @@
+job 1967 s 64 316
+blocks minecraft:quartz_bricks
+17,118,57,m
+17,118,56,m
+17,118,56,f,1,1
+17,118,57,m
+end

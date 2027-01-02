@@ -1,0 +1,10 @@
+job 1089 u 25 31
+blocks minecraft:quartz_bricks minecraft:glowstone minecraft:deepslate_tiles minecraft:gold_block rechiseled:gold_block_small_bricks
+1,25,-1,d,1,,2
+2,25,-1,d,1,,2
+15,25,-1,d,1,,2
+23,25,-1,d,3,,4
+24,25,-1,d,5,,4
+25,25,-1,d,5,,4
+26,25,-1,d,5,,4
+end

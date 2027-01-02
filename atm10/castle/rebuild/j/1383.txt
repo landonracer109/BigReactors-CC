@@ -1,0 +1,11 @@
+job 1383 s 64 316
+blocks minecraft:glass minecraft:glowstone minecraft:gold_block
+47,88,40,m
+45,88,40,m
+45,88,40,f,1,0,2
+46,88,40,m
+46,91,40,m
+46,91,41,m
+45,91,41,f,3,0,2
+47,91,41,m
+end

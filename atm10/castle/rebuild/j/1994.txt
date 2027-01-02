@@ -1,0 +1,15 @@
+job 1994 s 64 316
+blocks minecraft:quartz_bricks rechiseled:gold_block_bordered_stairs_connecting
+17,139,57,m
+17,139,53,m
+18,139,53,m
+18,139,53,d,1
+17,139,53,d,2,2
+17,139,51,m
+19,139,51,d,2,3
+20,139,51,d,2,3
+21,139,51,d,2,3
+23,139,51,m
+23,139,53,m
+25,139,53,m
+end

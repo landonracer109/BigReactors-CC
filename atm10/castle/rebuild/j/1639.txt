@@ -1,0 +1,5 @@
+job 1639 s 64 316
+blocks minecraft:quartz_stairs
+43,111,34,m
+43,111,34,f,1,0
+end

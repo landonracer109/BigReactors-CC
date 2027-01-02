@@ -1,0 +1,23 @@
+job 1836 s 64 316
+blocks minecraft:glowstone minecraft:quartz_bricks rechiseled:gold_block_small_bricks_stairs rechiseled:gold_block_small_bricks minecraft:deepslate_tiles
+17,139,57,m
+17,139,55,m
+17,139,55,f,1,2
+17,140,55,f,2,2
+16,140,55,m
+16,142,55,f,3,2
+16,141,55,m
+16,141,57,m
+16,145,57,m
+16,145,55,m
+16,144,55,m
+16,144,54,m
+17,144,54,f,4,2
+17,145,54,f,4,2
+17,146,54,f,3,2
+17,147,54,m
+18,147,54,m
+18,147,53,f,5,2
+18,147,54,m
+17,147,54,m
+end

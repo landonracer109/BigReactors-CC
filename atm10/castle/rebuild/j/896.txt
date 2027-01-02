@@ -1,0 +1,7 @@
+job 896 u 25 31
+blocks minecraft:glowstone
+7,25,23,d,0,,1
+8,25,23,d,0,,1
+8,25,24,d,0,,1
+7,25,24,d,0,,1
+end

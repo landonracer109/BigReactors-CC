@@ -1,0 +1,10 @@
+job 1831 s 64 316
+blocks minecraft:quartz_slab minecraft:gold_block minecraft:quartz_stairs
+41,134,33,m
+40,134,33,m
+40,134,33,f,1,0
+40,133,33,m
+40,133,32,m
+41,133,32,f,2,0
+41,134,32,f,3,0
+end

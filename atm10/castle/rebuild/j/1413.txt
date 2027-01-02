@@ -1,0 +1,21 @@
+job 1413 s 64 316
+blocks minecraft:glowstone minecraft:quartz_pillar minecraft:gold_block rechiseled:gold_block_bordered_slab_connecting minecraft:quartz_bricks minecraft:deepslate_tiles
+31,131,49,m
+29,131,49,m
+29,132,49,m
+29,132,49,f,1,1,2
+29,132,50,m
+29,134,50,m
+29,134,49,f,1,1,3
+29,135,49,f,4,1,5
+29,135,50,m
+28,135,50,m
+28,135,51,m
+28,133,51,m
+27,133,51,m
+27,133,50,f,6,1,5
+27,133,51,m
+26,133,51,f,6,1,5
+26,133,52,m
+27,133,52,m
+end

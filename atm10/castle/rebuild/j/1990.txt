@@ -1,0 +1,7 @@
+job 1990 s 64 316
+blocks rechiseled:gold_block_bordered_slab_connecting
+41,136,32,m
+39,136,32,m
+39,136,32,d,1,0
+41,136,32,m
+end

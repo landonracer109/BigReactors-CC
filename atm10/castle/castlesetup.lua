@@ -8,8 +8,11 @@
 --   castlesetup more     16 more for the 5x5: turtles 33 to 48. Then my spot is on the WEST side of the ME Bridge, also on a full-block wired
 --                        modem touching it, and the row goes WEST. That modem must be joined to the first row's (wired modem blocks or cable under
 --                        or round the ME Bridge). They wait and start by themselves with the 5x5.
-local V = "1.2"
-local UPDATE = (...) == "update"
+--   castlesetup crew     gives all 48 the new program for the rebuild, one after the other, while they stand at home with the 5x5 finished. From my
+--                        first spot, on the EAST side of the ME Bridge. Takes about 25 minutes. Not at home = skipped: run me again later.
+local V = "1.3"
+local CREWUP = (...) == "crew"
+local UPDATE = (...) == "update" or CREWUP
 local MORE = (...) == "more" or not UPDATE and not (...) and fs.exists("setup.more")
 local CREW, FIRST, DIR = MORE and 16 or 32, MORE and 32 or 0, MORE and -1 or 1       -- slot k is at x k * DIR, turtle FIRST + k stands there
 if (...) == "more" and not fs.exists("setup.more") then for _, f in ipairs(fs.list("")) do if f:match("^setup%.") then fs.delete(f) end end local h = fs.open("setup.more", "w"); h.write("yes"); h.close() end
@@ -201,12 +204,28 @@ if fs.exists("castle.lua") then fs.delete("castle.lua") end
 local o = fs.open("castle.lua", "w"); o.write(text); o.close()
 done(n .. (fs.getSize("castle.lua") < #text and " full" or " ok"))
 ]]
-local program                                   -- the new castle.lua, for castlesetup update
+local RECREW = [[
+if fs.exists("castlesetup.lua") or fs.exists("castlesetup") then return end
+local d = fs.getDir(shell.getRunningProgram())
+local h = fs.open(fs.combine(d, "number"), "r"); local n = h.readAll(); h.close()
+local function done(t) local o = fs.open(fs.combine(d, "ok"), "w"); o.write(t); o.close(); os.shutdown() end
+if not turtle then return end
+local h2 = fs.open(fs.combine(d, "crew.lua"), "r"); local text = h2.readAll(); h2.close()
+for _, v in ipairs(fs.list("")) do if not fs.isReadOnly(v) and not fs.isDir(v) and (v:match("^startup") or v:match("^castle") or v:match("^deep")) then fs.delete(v) end end
+if fs.exists("crew.lua") then fs.delete("crew.lua") end
+local o = fs.open("crew.lua", "w"); o.write(text); o.close()
+if fs.getSize("crew.lua") < #text then done(n .. " full") return end
+o = fs.open("startup.lua", "w"); o.write('shell.run("crew", "' .. n .. '")'); o.close()
+os.setComputerLabel("castle" .. n)
+done(n .. " ok")
+]]
+local FILE = CREWUP and "crew.lua" or "castle.lua"
+local program                                   -- the new program, for castlesetup update and castlesetup crew
 local function writeDisk(n)
   local path
   for _ = 1, 40 do path = disk.isPresent("bottom") and disk.hasData("bottom") and disk.getMountPath("bottom"); if path then break end sleep(0.25) end
   if not path then stop("The floppy in the drive under me doesn't open." .. AGAIN) end
-  for _, q in ipairs({ { "startup.lua", ((UPDATE and RENEW or INSTALL):gsub("WEB", function() return WEB end):gsub("PROG", MORE and "deep" or "castle"):gsub("PLAN", MORE and "deepplan" or "plan")) }, { "number", tostring(n) }, UPDATE and { "castle.lua", program } or nil }) do local h = fs.open(fs.combine(path, q[1]), "w"); h.write(q[2]); h.close() end
+  for _, q in ipairs({ { "startup.lua", ((CREWUP and RECREW or UPDATE and RENEW or INSTALL):gsub("WEB", function() return WEB end):gsub("PROG", MORE and "deep" or "castle"):gsub("PLAN", MORE and "deepplan" or "plan")) }, { "number", tostring(n) }, UPDATE and { FILE, program } or nil }) do local h = fs.open(fs.combine(path, q[1]), "w"); h.write(q[2]); h.close() end
   if fs.exists(fs.combine(path, "ok")) then fs.delete(fs.combine(path, "ok")) end
 end
 local function diskOk(n)
@@ -220,10 +239,11 @@ local function packUp()                         -- the drive comes along; the fl
   if under(DRIVE) then turtle.select(1); turtle.digDown() end
   if fs.exists("setup.drive") then fs.delete("setup.drive") end
 end
+local function slotX(n) if CREWUP and n > 32 then return 30 - n end return n * DIR end      -- 33 to 48 stand on the other side of the ME Bridge
 local function fetchDrive()                     -- I was stopped while the drive stood in the row: get it first
   if not fs.exists("setup.drive") then return end
   local h = fs.open("setup.drive", "r"); local n, side = h.readAll():match("^(%d+) ?(%-?%d*)"); h.close(); n, side = tonumber(n), tonumber(side) or 1
-  toY(UP); toX(n * DIR); toZ(side); packUp(); home()
+  toY(UP); toX(slotX(n)); toZ(side); packUp(); home()
 end
 local function station(n)                       -- I'm at travel height with everything in me
   print("Turtle " .. FIRST + n .. " of " .. FIRST + CREW)
@@ -281,16 +301,16 @@ end
 
 ---------------------------------------------------------------- castlesetup update
 local function renew()
-  for _ = 1, 10 do local r = http.get(WEB .. "castle.lua"); if r then program = r.readAll(); r.close(); if #program > 20000 then break end program = nil end print("I can't get castle.lua from GitHub. Trying again."); sleep(5) end
-  if not program then stop("No castle.lua from GitHub. Try again later.") end
+  for _ = 1, 10 do local r = http.get(WEB .. FILE); if r then program = r.readAll(); r.close(); if #program > 20000 then break end program = nil end print("I can't get " .. FILE .. " from GitHub. Trying again."); sleep(5) end
+  if not program then stop("No " .. FILE .. " from GitHub. Try again later.") end
   local v = program:match('local V = "([%d.]+)"') or "?"
-  print("Giving the crew castle " .. v .. ". About 15 minutes.")
+  local ALL = CREWUP and 48 or CREW; print("Giving the crew " .. FILE .. " " .. v .. ". About " .. (CREWUP and 25 or 15) .. " minutes.")
   fetchDrive(); home(); putBack({ FURNACE, DRIVE, DISK, COAL }); fuel(900)
   get(DRIVE, { "computercraft:disk_drive" }, 1, "disk drive"); get(DISK, { "computercraft:disk" }, 1, "floppy disk")
   local away, odd, side = {}, {}, -1           -- the drive goes on the pickaxe's side: a turtle can't see a block where its ender modem sits
   toY(UP)
-  for n = 1, CREW do if not flag("new" .. v .. "-" .. n) then
-    toY(UP); toZ(0); toX(n)
+  for n = 1, ALL do if not flag("new" .. v .. "-" .. n) then
+    toY(UP); toZ(0); toX(slotX(n))
     if not under(TURTLE) then away[#away + 1] = n
     else
       print("Turtle " .. n)
@@ -314,7 +334,7 @@ local function renew()
   if #odd > 0 then print("Didn't take it: turtle " .. table.concat(odd, " ") .. ". Look at its screen, or run me again.") end
   if #away + #odd == 0 then
     for _, f in ipairs(fs.list("")) do if f:match("^setup%.new") then fs.delete(f) end end
-    print("All " .. CREW .. " have castle " .. v .. ".")
+    print("All " .. ALL .. " have " .. FILE .. " " .. v .. ".")
   end
 end
 

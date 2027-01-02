@@ -1,0 +1,7 @@
+job 907 u -55 -8
+blocks minecraft:deepslate_tiles
+7,-8,23,u,0,,1
+8,-8,23,u,0,,1
+8,-8,24,u,0,,1
+7,-8,24,u,0,,1
+end

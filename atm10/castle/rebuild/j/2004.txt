@@ -1,0 +1,5 @@
+job 2004 s 64 316
+blocks minecraft:deepslate_tiles
+-22,144,33,m
+-22,144,33,f,1,3
+end

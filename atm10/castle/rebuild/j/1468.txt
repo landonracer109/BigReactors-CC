@@ -1,0 +1,7 @@
+job 1468 u 35 41
+blocks minecraft:deepslate_tiles minecraft:quartz_bricks
+30,35,30,d,1
+31,35,30,d,2
+31,35,31,d,2
+30,35,31,d,1
+end
