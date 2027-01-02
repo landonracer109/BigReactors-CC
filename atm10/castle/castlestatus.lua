@@ -3,11 +3,11 @@
 -- The work is cut into about 2,000 small jobs (folder rebuild/). Any turtle that has nothing to do asks me for the nearest open one.
 -- START: the work begins. STOP: every turtle freezes where it is. HOME: they fly home and rest. GO: on with the work. - and +: how many work at the same time.
 -- Tap the picture: from above, from the west, and the list of things the turtles left alone.
---   castlestatus at <x> <z>     where this computer stands (F3), just once: then places are shown the way F3 shows them
+--   castlestatus at <x> <z>     where turtle 1 stands at home (F3), just once: then places are shown the way F3 shows them
 -- With the file claude.key on it, the computer sends a report every five minutes.
-local V, CH, ORDERS = "3.0", 4471, 4473
+local V, CH, ORDERS = "3.1", 4471, 4473
 local WEB = "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/"
-local PLAN, MYX, MYZ, HOMEZ = WEB .. "rebuild/", 32, -16, -16      -- the plan and its places are relative to the corner of the plot
+local PLAN, MYX, MYZ, HOMEZ = WEB .. "rebuild/", 0, -16, -16      -- the plan and its places are relative to the corner of the plot
 local HUB
 do      ---------------------------------------------------------------- HUB: who does which job. No screen and no modem in here, so the simulator runs exactly this
   local S = { run = 0, claims = {}, done = {}, left = {}, again = {} }      -- on disk. claims: job -> { by, o (order), go (started) }
@@ -122,7 +122,7 @@ local function readTable(n) for _, f in ipairs({ n, n .. ".new" }) do local t = 
 ---------------------------------------------------------------- where things are, in the numbers of F3 once I know where I stand
 local OFF = readTable("board.at")
 local function place(x, y, z) if OFF then return ("%d %d %d"):format(x + OFF.x, y, z + OFF.z) end
-  local a, b = x - MYX, z - MYZ; return ("%d %s, %d %s of this computer, height %d"):format(math.abs(a), a < 0 and "west" or "east", math.abs(b), b < 0 and "north" or "south", y) end
+  local a, b = x - MYX, z - MYZ; return ("%d %s, %d %s of turtle 1's home, height %d"):format(math.abs(a), a < 0 and "west" or "east", math.abs(b), b < 0 and "north" or "south", y) end
 local function worldly(t) return (tostring(t):gsub("x (%-?%d+), y (%-?%d+), z (%-?%d+) on the plot", function(a, b, c) return place(tonumber(a), tonumber(b), tonumber(c)) end):gsub(" at (%-?%d+) (%-?%d+) (%-?%d+)$", function(a, b, c) return " at " .. place(tonumber(a), tonumber(b), tonumber(c)) end)) end
 
 ---------------------------------------------------------------- the work: the list of jobs comes from GitHub and stays on disk, and so does who does what
@@ -295,11 +295,71 @@ end
 
 ---------------------------------------------------------------- the update: first me, then for twelve hours I tell every turtle that is home which version is the newest
 local function version(f) local r = http.get(WEB .. f .. ".lua"); local t = r and r.readAll(); if r then r.close() end return t and t:match('\nlocal V[^=]*= "([%d.]+)"'), t end
+-- turtles that finished the 5x5 have ended their program: nobody listens there. But the cable lets me restart them, and a turtle that starts looks at every floppy on the cable first
+local BOOT = [[
+local d = fs.getDir(shell.getRunningProgram())
+local n = turtle and tonumber((os.getComputerLabel() or ""):match("^castle(%d+)$") or "")
+local function get(f) local h = fs.exists(f) and fs.open(f, "r"); local t = h and h.readAll() or ""; if h then h.close() end return t end
+local was = get("deep.state") .. get("deep.new"); local text = get(fs.combine(d, "crew.lua"))
+if n and text ~= "" and not fs.exists("crew.state") and not fs.exists("crew.state.new") and (was == "" or was:find("[^%w]done%s*=%s*%d")) then
+  for _, f in ipairs(fs.list("")) do if not fs.isReadOnly(f) and not fs.isDir(f) and (f:match("^startup") or f:match("^castle") or f:match("^deep") or f == "crew.lua") then fs.delete(f) end end
+  local h = fs.open("crew.lua", "w"); h.write(text); h.close()
+  h = fs.open("startup.lua", "w"); h.write('shell.run("crew", "' .. n .. '")'); h.close()
+end
+if fs.exists("/startup.lua") then shell.run("/startup.lua") end
+]]
+local fit
+local function unfit()                                      -- who stands on the cable without the new program: number -> its name on the cable
+  local L, c = {}, 0
+  for _, s in ipairs(peripheral.getNames()) do if peripheral.hasType(s, "turtle") then
+    local ok, l = pcall(peripheral.call, s, "getLabel"); local n = ok and tonumber(tostring(l):match("^castle(%d+)$") or "")
+    if n and n >= 1 and n <= 64 and not (T[n] and not T[n].old) then L[n] = s; c = c + 1 end
+  end end
+  return L, c
+end
+local function floppy()                                     -- the program and the way to install it onto a floppy on the cable; what's missing, if it can't
+  local path; for _, s in ipairs(peripheral.getNames()) do if peripheral.hasType(s, "drive") and disk.isPresent(s) and disk.hasData(s) then path = disk.getMountPath(s) end end
+  if not path then return nil, "put a disk drive with a floppy disk against a red modem of the row. Only needed this once." end
+  local _, text = version("crew"); if not text or #text < 20000 or not load(text) then return nil, "I'm waiting for GitHub." end
+  for _, f in ipairs({ "startup.lua", "crew.lua", "number", "ok", "castle.lua", "deep.lua", "deep.new.lua", "repaired" }) do f = fs.combine(path, f); if fs.exists(f) then fs.delete(f) end end
+  if fs.getFreeSpace(path) < #text + 4000 then return nil, "the floppy disk is too full, use an empty one." end
+  for f, t in pairs({ ["crew.lua"] = text, ["startup.lua"] = BOOT }) do local h = fs.open(fs.combine(path, f), "w"); if not h then return nil, "I can't write on the floppy disk." end h.write(t); h.close() end
+  return path
+end
+local function fitStart()
+  fit = nil; if running() or not wired then return end
+  local _, c = unfit(); if c == 0 then return end
+  fit = { all = c, tries = 0, t0 = os.clock(), at = -1e9, ask = -1e9 }; log("ALL", c .. " turtles get the new program")
+end
+local function fitStep()                                    -- every two seconds. First I switch on whoever is off: a turtle whose program still runs takes the new one by itself. Who has ended it needs the floppy
+  if not fit then return end
+  local L, c = unfit(); local who = {}; for n in pairs(L) do who[#who + 1] = n end table.sort(who); local now = os.clock()
+  if c < (fit.c or 99) then fit.c, fit.moved = c, now end
+  if c == 0 or running() or fit.tries >= 6 and now - fit.at > 45 then
+    if fit.path then for _, f in ipairs({ "startup.lua", "crew.lua" }) do f = fs.combine(fit.path, f); pcall(function() if fs.exists(f) then fs.delete(f) end end) end end
+    local gone = {}; for n = 1, crew do if not T[n] then gone[#gone + 1] = n end end
+    upNote = c == 0 and #gone > 0 and "The others have it, but I don't see turtle " .. list(gone) .. " on the cable. Is the modem under it red? Then tap UPDATE again." or c == 0 and "All of them have the new program." .. (fit.path and " You can take the disk drive away." or "") or "Not done: turtle " .. list(who) .. ". Is it still busy with the old work, or is its chunk not loaded? Then tap UPDATE again."; fit = nil; return
+  end
+  upNote = "Giving the turtles the new program: " .. math.max(0, fit.all - c) .. " of " .. fit.all
+  if not fit.path then
+    if now - fit.t0 < 90 or now - fit.moved < 45 then      -- they may still be listening
+      if now - fit.at > 20 then fit.at = now; for _, s in pairs(L) do pcall(function() if not peripheral.call(s, "isOn") then peripheral.call(s, "turnOn") end end) end end
+      return
+    end
+    if now - fit.ask > 10 then fit.ask = now; fit.path, fit.why = floppy(); fit.at = -1e9 end
+    if not fit.path then upNote = upNote .. ". " .. (c > 1 and "The other " .. c .. " have" or "Turtle " .. who[1] .. " has") .. " ended the old program and can't hear me: " .. fit.why; return end
+  end
+  if now - fit.at > 45 then
+    fit.at = now; fit.tries = fit.tries + 1
+    for _, s in pairs(L) do pcall(function() peripheral.call(s, peripheral.call(s, "isOn") and "reboot" or "turnOn") end) end
+  end
+  upNote = upNote .. ". Leave the floppy disk in."
+end
 local function update()
   local mine, text = version("castlestatus"); local c, d = version("crew"), version("deep")
   if not mine or not c then upNote = "GitHub doesn't answer. Try again in a minute."; return end
   if mine ~= V and #text > 20000 and load(text) then writeFile("status.go", "go"); writeFile("castlestatus.lua", text); remember(); os.reboot() end
-  newest, upAt, upNote = { crew = c, deep = d }, stamp(), nil; if not running() then getPlan(true) end; remember()
+  newest, upAt, upNote = { crew = c, deep = d }, stamp(), nil; if not running() then getPlan(true) end; remember(); fitStart()
 end
 local function wanted() local v = newest and newest.crew; for n = 1, crew do local m = T[n]; if m and not m.old and (not v or tonumber(m.castle) and tonumber(m.castle) > tonumber(v)) then v = m.castle end end return v end
 local function updateLine()
@@ -404,7 +464,7 @@ local function newer(a, b)                                  -- is version a newe
 end
 local INKS = { ok = C.lime, home = C.lightBlue, wait = C.orange, turn = C.yellow, bad = C.red, quiet = C.red, held = C.yellow, old = C.orange, none = C.lightGrey }
 local function saying(m, k, small)
-  if k == "none" then return "Not heard" elseif k == "quiet" then return small and "Silent" or "Silent: are its chunks loaded?" elseif k == "old" then return small and "Old program" or "Old program: setup turtle, castlesetup crew" elseif k == "home" then return running() and "Done" or "Ready" end
+  if k == "none" then return "Not heard" elseif k == "quiet" then return small and "Silent" or "Silent: are its chunks loaded?" elseif k == "old" then return small and "Old program" or "Old program: tap UPDATE" elseif k == "home" then return running() and "Done" or "Ready" end
   if small and k == "bad" then return "Needs you" elseif small and k == "wait" then return "Short of items" elseif k == "turn" then return small and "Waiting" or tostring(m.msg) end
   local t = tostring(m.msg or ""):gsub(": I have.*$", ""); return t ~= "" and t or "Working"
 end
@@ -482,8 +542,8 @@ local function draw()
   table.sort(L0, function(a, b) if a.rank ~= b.rank then return a.rank < b.rank end if #a.who ~= #b.who then return #a.who > #b.who end return a.key < b.key end)
   local L = {}
   if planNote then L[1] = { planNote, C.orange }
-  elseif known == 0 then L[1] = { (air or wired) and "Nobody heard yet. The setup turtle gives them the new program: castlesetup crew" or "I need a modem.", C.orange }
-  elseif not live and N.old > 0 then L[1] = { "Some still have the old program. Run castlesetup crew on the setup turtle, then START.", C.yellow }
+  elseif known == 0 then L[1] = { (air or wired) and "Nobody heard yet. Tap UPDATE to give the turtles the new program." or "I need a modem.", C.orange }
+  elseif not live and N.old > 0 then L[1] = { "Some still have the old program. Tap UPDATE, then START.", C.yellow }
   elseif not live then L[1] = { "Everything is ready. Is the whole 5x5 loaded? Then tap START twice.", C.yellow }
   elseif done then L[1] = { "The castle is done! " .. (p.left > 0 and "Tap the picture for the " .. p.left .. " things the turtles left alone." or ""), C.lightBlue } end
   for _, g in ipairs(L0) do L[#L + 1] = { g.key .. " (" .. (#g.who > 1 and "turtles " or "turtle ") .. list(g.who) .. ")", g.c } end
@@ -522,7 +582,7 @@ local timer, pulse, beat, slow, tried = os.startTimer(0), os.startTimer(0.5), 0,
 while true do
   local e, a, b, c, d = os.pullEvent()
   if e == "timer" and a == timer then
-    draw(); reports()
+    fitStep(); draw(); reports()
     if stamp() - slow > 300 then slow = stamp(); local s = tps(); SPEEDS[#SPEEDS + 1] = s and ("%.1f"):format(s) or "?"; if #SPEEDS > 24 then table.remove(SPEEDS, 1) end end
     if os.clock() - savedAt > 30 and next(T) then remember() end
     if not HUB.ready() and os.clock() - tried > 30 then tried = os.clock(); getPlan(false); pulse = os.startTimer(0.5) end

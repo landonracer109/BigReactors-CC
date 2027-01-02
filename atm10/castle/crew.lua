@@ -7,7 +7,7 @@
 -- I stand on a wired modem. On the same modems: the ME Bridge. From it I take blocks and coal, and I hand in what I dig.
 -- Slot 16 holds one furnace: placed, it shows me which way I'm facing. Where I am I know from my fuel: every move costs 1.
 -- Never move me by hand; to start over from home: rm crew.state  then crew <number>
-local V = "1.0"
+local V = "1.1"
 if not KEEPER then
   local args, keep, FROM = { ... }, {}, "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/crew.lua"
   -- stop: every move, dig and placing waits. home: at the next spot I fly home and rest there. Kept on disk, so a restart changes nothing
@@ -332,10 +332,11 @@ function breakOut()                     -- shut in, others have closed the way: 
     if p and not under and not (p[1] == x and p[2] == y + 1 and p[3] == z) then if p[1] == x and p[2] == y - 1 and p[3] == z then local i = find(p[4]); if i and not look.d() then pick(i); put.d() end end st.plug = nil; save(); p = nil end
     local name = there and not FLUID[b.name] and b.name or nil
     if name and name:match("^computercraft:turtle") then sleep(1); tries = tries + 1
-    elseif name and (name:match("glass$") or name:match("glowstone$")) and not under and tries > 12 then      -- these break: I bring a new one later
+    elseif name and (name:match("glass$") or name:match("glowstone$")) and tries > 12 then      -- these break: I bring a new one later
       pick(1); if dig.u() then solidAt[key(x, y + 1, z)] = nil; st.mend = st.mend or {}; st.mend[#st.mend + 1] = { x, y + 1, z, name }; save(); airStep("u") end
     elseif name and (not PLAIN[name] or b.state and b.state.axis and b.state.axis ~= "y" or free() == 0 and not find(name)) then      -- not this one: a bit further on
-      if under then sleep(2) else giveWay({ WEST, 47, 64, 318, -16, 63 }) end tries = tries + 1
+      if under and tries % 15 == 14 and airStep("d") then local i = find(under); if i and not look.u() then pick(i); put.u() end st.plug = nil; save(); giveWay({ WEST, 47, 64, 318, -16, 63 })      -- no way on above: back down, and try next to it
+      elseif under then sleep(2) else giveWay({ WEST, 47, 64, 318, -16, 63 }) end tries = tries + 1
     else
       if name then if not under then st.plug = { x, y + 1, z, name }; save() end
         pick(1); if dig.u() then solidAt[key(x, y + 1, z)] = nil end
