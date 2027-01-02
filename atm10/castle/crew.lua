@@ -7,7 +7,7 @@
 -- I stand on a wired modem. On the same modems: the ME Bridge. From it I take blocks and coal, and I hand in what I dig.
 -- Slot 16 holds one furnace: placed, it shows me which way I'm facing. Where I am I know from my fuel: every move costs 1.
 -- Never move me by hand; to start over from home: rm crew.state  then crew <number>
-local V = "1.1"
+local V = "1.2"
 if not KEEPER then
   local args, keep, FROM = { ... }, {}, "https://raw.githubusercontent.com/landonracer109/BigReactors-CC/atm10/atm10/castle/crew.lua"
   -- stop: every move, dig and placing waits. home: at the next spot I fly home and rest there. Kept on disk, so a restart changes nothing
@@ -389,6 +389,11 @@ function burn(limit)            -- only 16 or more at once: my fuel level tells 
   end
   pick(1)
 end
+function tight()                -- half stacks of the same thing together: every one of them takes a slot
+  for i = 2, FURN - 1 do local d = turtle.getItemDetail(i)
+    for j = 1, i - 1 do if d and turtle.getItemCount(i) > 0 then local q = turtle.getItemDetail(j); if q and q.name == d.name and q.count < 64 then pick(i); turtle.transferTo(j) end end end end
+  pick(1)
+end
 function unload(keep)           -- hand in everything that isn't in keep; keep = name -> how many may stay
   local me, miss = dock(), 0
   while true do
@@ -396,7 +401,7 @@ function unload(keep)           -- hand in everything that isn't in keep; keep =
     for i = 1, FURN - 1 do local d = turtle.getItemDetail(i); if d then
       local n = math.max(0, math.min(d.count, (keep[d.name] or 0) - (stay[d.name] or 0))); stay[d.name] = (stay[d.name] or 0) + n
       if d.count > n then left[d.name] = (left[d.name] or 0) + d.count - n end end end
-    local name = next(left); if not name then return end
+    local name = next(left); if not name then tight(); return end
     local moved = 0; for k, n in pairs(left) do moved = moved + ask("importItem", me, { name = k, count = n }) end
     miss = moved == 0 and miss + 1 or 0
     if miss > 4 then say("The ME doesn't take my " .. name:gsub("^.*:", "") .. ". Is it full, or is the ME Bridge without power?", true); sleep(5); me = dock() end
@@ -410,9 +415,10 @@ function take(want, n)          -- up to n of it from the ME; how many I have th
   end
   return got
 end
-function need(want, n, least)   -- waits until I have at least that many
+function need(want, n, least, again)   -- waits until I have at least that many. again: nothing when my bag is full
   while true do
     local got = take(want, n); if got >= least then return got end
+    if free() == 0 then tight(); if free() == 0 and again then return end if free() > 0 then got = take(want, n); if got >= least then return got end end end      -- the ME has it, but I have no room
     KEEPER.rest(); say("Waiting for " .. short(want) .. ": I have " .. got .. ", I need " .. least .. ".", true); askUpdate(); sleep(8)
   end
 end
@@ -483,7 +489,7 @@ local function plug(n)
   if not SWAP then SWAP = {}; if fs.exists("crew.map") then local h = fs.open("crew.map", "r"); for l in h.readLine do local a, b = l:match("^swap (%S+) (%S+)"); if a then SWAP[a] = b end end h.close() end end
   n = SWAP[n] or n; return n:match("grass_block$") and n:gsub("grass_block", "dirt") or n
 end      -- what I close a hole with
-function load()
+function load(empty)
   say("Loading up"); KEEPER.rest(); askUpdate(); burn(12000)
   local N, order = carry(); local slots = 0; for _, k in ipairs(order) do slots = slots + math.ceil(N[k] / 64) end
   while slots > 13 do local k = order[#order]; local n = math.ceil(N[k] / 64); if slots - n >= 12 or n == 1 then order[#order] = nil; N[k] = nil; slots = slots - n else N[k] = (n - slots + 13) * 64; slots = 13 end end      -- more than fits: I come back for the rest
@@ -491,7 +497,7 @@ function load()
   st.kit = nil; if slots + kinds <= 11 and st.last then st.kit = true; for n, c in pairs(kit) do if not N[n] then order[#order + 1] = n end N[n] = (N[n] or 0) + c end end
   unload(turtle.getFuelLevel() < 4000 and {} or N); fuelUp(4000, 12000)      -- with a full bag there's no room for coal
   for _, k in ipairs(order) do take(k, N[k]) end
-  for _, k in ipairs(order) do need(k, N[k], math.min(N[k], N[k] > 64 and 64 or N[k])) end
+  for _, k in ipairs(order) do if not need(k, N[k], math.min(N[k], N[k] > 64 and 64 or N[k]), not empty) then unload({}); return load(true) end end      -- full: everything out, and once more
   unload(N); st.fresh = nil; save(); tell(true)
 end
 local function left(o, what, way)       -- this one stays as it is: the status computer hears about it
